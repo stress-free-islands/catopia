@@ -32,11 +32,16 @@ interface Entry {
   holder: THREE.Group; mesh: THREE.SkinnedMesh; rig: CatRig; pose: CatPose; pitch: number; init: boolean;
   far: THREE.BufferGeometry; near: THREE.BufferGeometry | null; dist: number;
   genome: Genome; sex: Sex;   // the look this mesh was built from, so an edited founder is rebuilt
+  soft: boolean;              // the style it was built in
   hopH: number; ox: number; oz: number; sx: number; sz: number;   // the pounce: leap direction, offset from the simulated spot, and the offset a leap started from
   yaw: number;   // the yaw shown, which may differ from the simulated heading
 }
 const smoothstep = (x: number) => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
-const freeEntry = (e: Entry) => { e.far.dispose(); e.near?.dispose(); };
+const freeEntry = (e: Entry) => {
+  e.far.dispose(); e.near?.dispose();
+  const m = e.mesh.material as THREE.Material;
+  if (m.userData.perCat) m.dispose();
+};
 const nearest: Entry[] = [];
 
 const v = new THREE.Vector3();
@@ -53,6 +58,7 @@ export function Cats() {
   const group = useRef<THREE.Group>(null!);
   const entries = useRef(new Map<number, Entry>());
   const version = useRef(-1);
+  const styleRef = useRef(false);
   const lodClock = useRef(0);
   const { gl, camera } = useThree();
 
@@ -111,12 +117,15 @@ export function Cats() {
     const dt = Math.min(rawDt, 0.1);
     const map = entries.current;
 
-    if (version.current !== live.version) {
+    const soft = getState().style === 'soft';
+    if (version.current !== live.version || styleRef.current !== soft) {
       version.current = live.version;
+      styleRef.current = soft;
       for (const [id, e] of map) {
         const look = live.looks.get(id);
-        // Gone, or given another look (a founder's coat changed on the creation screen): rebuild.
-        if (!live.cats.has(id) || (look && (look.genome !== e.genome || look.sex !== e.sex))) {
+        // Gone, given another look (a founder's coat changed on the creation screen), or drawn
+        // in the other style: rebuild.
+        if (!live.cats.has(id) || e.soft !== soft || (look && (look.genome !== e.genome || look.sex !== e.sex))) {
           group.current.remove(e.holder);
           freeEntry(e);
           map.delete(id);
@@ -126,7 +135,7 @@ export function Cats() {
       for (const id of live.cats.keys()) {
         const look = live.looks.get(id);
         if (map.has(id) || !look) { if (!look) version.current = -1; continue; }
-        const built = buildCat(look.genome, look.sex);
+        const built = buildCat(look.genome, look.sex, soft);
         const holder = new THREE.Group();
         holder.rotation.order = 'YXZ';
         holder.add(built.mesh);
@@ -134,7 +143,7 @@ export function Cats() {
         map.set(id, {
           holder, mesh: built.mesh, rig: makeRig(built.bones, (id * 0.6180339) % 1),
           pose: { id, x: 0, y: 0, z: 0, heading: 0, anim: 0, scale: 1, speed: 0 }, pitch: 0, init: false,
-          far: built.mesh.geometry, near: null, dist: Infinity, genome: look.genome, sex: look.sex,
+          far: built.mesh.geometry, near: null, dist: Infinity, genome: look.genome, sex: look.sex, soft,
           hopH: 0, ox: 0, oz: 0, sx: 0, sz: 0, yaw: 0,
         });
       }
@@ -246,7 +255,7 @@ export function Cats() {
         if (nearest.includes(e)) {
           if (!e.near && !built) {
             const look = live.looks.get(e.pose.id);
-            if (look) { e.near = catGeometry(look.genome, look.sex, DETAIL.near); built = true; }   // at most one build per pass
+            if (look) { e.near = catGeometry(look.genome, look.sex, DETAIL.near, e.soft); built = true; }   // at most one build per pass
           }
           if (e.near && e.mesh.geometry !== e.near) e.mesh.geometry = e.near;
         } else if (e.near) {

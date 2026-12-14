@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import { phenotype, type Genome, type Phenotype, type Sex } from '../sim/genetics';
+import { softLight } from './soft';
 
 export const B = {
   ROOT: 0, HIPS: 1, SPINE: 2, HEAD: 3, EARL: 4, EARR: 5, EYEL: 6, EYER: 7,
@@ -160,6 +161,80 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   return out.lerp(WHITE, pale).lerp(mark, s * (1 - pale));
 }
 
+/** The fur parts the soft shader paints per pixel, in the order of the `aPart` attribute. */
+const FUR: Part[] = ['body', 'throat', 'head', 'ear', 'leg', 'paw', 'tail', 'muzzle', 'chin'];
+
+/**
+ * coat() again, in GLSL, for the soft look: the same markings painted per pixel from the rest
+ * position, so stripes and patches stay sharp on a smooth body at any level of detail.
+ */
+const COAT_GLSL = /* glsl */ `
+uniform vec3 uGround, uMark, uPatch, uPatchMark, uPale, uWhite;
+uniform vec4 uCoat;    // white extent (2: all white), tabby (0 solid, 1 striped, 2 spotted), point, has patches
+uniform vec2 uCoat2;   // seed of the markings, tail length
+float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float vnoise(vec3 p) {
+  vec3 i = floor(p), f = p - i;
+  float s = 0.0;
+  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++) {
+    vec3 o = vec3(float(a), float(b), float(c));
+    s += hash3(i + o) * mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y) * mix(1.0 - f.z, f.z, o.z);
+  }
+  return s;
+}
+vec3 coat(int part, vec3 p) {
+  float x = p.x, y = p.y, z = p.z, ax = abs(x), wl = uCoat.x, seed = uCoat2.x, tail = uCoat2.y;
+  int tabby = int(uCoat.y + 0.5);
+  bool point = uCoat.z > 0.5, hasPatch = uCoat.w > 0.5;
+  bool body = part == 0, throat = part == 1, head = part == 2, ear = part == 3, leg = part == 4, paw = part == 5, tl = part == 6, muzzle = part == 7, chin = part == 8;
+  if (wl > 1.5) return uWhite;
+  if (wl > 0.0) {
+    bool white = false;
+    if (paw) white = true;
+    else if ((muzzle || chin) && wl > 0.2) white = true;
+    else if (leg && y < 0.03 + wl * 0.2) white = true;
+    else if (throat && wl > 0.3) white = true;
+    else if (body && wl > 0.3 && y < 0.19 + (wl - 0.3) * 0.1 && (z > 0.03 || wl > 0.5)) white = true;
+    else if (head && wl > 0.42 && z > 0.262 && (ax < 0.011 + (wl - 0.42) * 0.07 || y < 0.303)) white = true;
+    else if (wl > 0.78) {
+      bool keep = tl || ear || (head && y > 0.328) || (body && vnoise(vec3(x * 9.0 + seed, y * 9.0, z * 9.0)) > 0.62);
+      white = !keep;
+    }
+    if (white) return uWhite;
+  }
+  float k = hasPatch ? sm(0.45, 0.55, vnoise(vec3(x * 15.0 + seed, y * 15.0 + 3.3, z * 15.0 - seed))) : 0.0;
+  vec3 base = mix(uGround, uPatch, k), mark = mix(uMark, uPatchMark, k);
+  if (point) {
+    float mask = (ear || tl || paw || muzzle || chin) ? 1.0 : leg ? sm(0.17, 0.08, y) : head ? sm(0.085, 0.042, length(vec3(x, y - 0.306, z - 0.308))) : 0.0;
+    return mix(uPale, tabby > 0 ? mark : base, mask);
+  }
+  if (tabby == 0) return base;
+  float s = 0.0;
+  if (tabby == 1) {
+    float flank = sm(0.15, 0.6, sin(z * 88.0 + sin(y * 34.0 + seed) * 0.9 + seed));
+    if (body || throat) {
+      s = flank * sm(0.15, 0.2, y);
+      s = max(s, sm(0.024, 0.008, ax) * sm(0.262, 0.276, y) * sm(0.19, 0.14, z));
+    } else if (leg) {
+      float rings = sm(0.2, 0.6, sin(y * 120.0 + seed));
+      s = rings + (flank - rings) * sm(0.13, 0.17, y);
+    } else if (tl) s = sm(0.05, 0.45, sin(z * 95.0 + seed));
+    else if (head) {
+      float brow = sm(0.338, 0.35, y) * sm(0.1, 0.5, sin(ax * 190.0 + 0.35));
+      float cheek = sm(0.036, 0.046, ax) * sm(0.288, 0.27, z) * sm(0.3, 0.7, sin(y * 300.0 + z * 110.0 + 1.2)) * sm(0.345, 0.335, y);
+      s = max(brow, cheek);
+    }
+  } else {
+    s = tl ? sm(0.1, 0.5, sin(z * 95.0 + seed)) : (muzzle || chin) ? 0.0
+      : sm(0.6, 0.68, vnoise(vec3(x * 50.0 + seed, y * 50.0, z * 42.0))) * (body ? sm(0.14, 0.18, y) : 1.0);
+  }
+  if (tl) s = max(s, sm(-0.14 - 0.3 * tail, -0.17 - 0.3 * tail, z));
+  float pale = chin ? 0.6 : muzzle ? 0.45 : throat ? 0.4 : body ? 0.36 * sm(0.2, 0.15, y) : paw ? 0.15 : 0.0;
+  return mix(mix(base, uWhite, pale), mark, s * (1.0 - pale));
+}
+`;
+
 /** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`, then facets them. */
 class Shells {
   pos: number[] = [];
@@ -260,17 +335,48 @@ class Shells {
     this.idx.push(i[0], i[1], i[2], i[0], i[2], i[3]);
   }
 
-  /** The finished geometry: every triangle stands alone with one flat colour, painted at its centre. */
-  geometry(paint: (part: Part, x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
-    const n = this.idx.length, P = this.pos;
+  /**
+   * The finished geometry. Low-poly: every triangle stands alone with one flat colour, painted at
+   * its centre. Soft: the same triangles with normals averaged over each shell, and the coat
+   * painted at each vertex so markings blend across the fur; the features of the face (eyes,
+   * nose, whiskers) keep one colour per facet so they stay crisp.
+   */
+  geometry(paint: (part: Part, x: number, y: number, z: number) => THREE.Color, soft = false): THREE.BufferGeometry {
+    const n = this.idx.length, P = this.pos, V = P.length / 3;
     const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+    let nor: Float32Array | null = null, vcol: Float32Array | null = null;
+    if (soft) {
+      // Smooth normals: each shell's facet normals summed at its shared vertices.
+      const acc = new Float32Array(V * 3);
+      for (let t = 0; t < n; t += 3) {
+        const a = this.idx[t] * 3, b = this.idx[t + 1] * 3, c = this.idx[t + 2] * 3;
+        const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+        const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        for (const k of [a, b, c]) { acc[k] += nx; acc[k + 1] += ny; acc[k + 2] += nz; }
+      }
+      for (let k = 0; k < acc.length; k += 3) {
+        const l = Math.hypot(acc[k], acc[k + 1], acc[k + 2]) || 1;
+        acc[k] /= l; acc[k + 1] /= l; acc[k + 2] /= l;
+      }
+      nor = new Float32Array(n * 3);
+      vcol = new Float32Array(V * 3);
+      for (let v = 0; v < V; v++) {
+        if (!SOFT_PARTS.has(this.parts[v])) continue;
+        const c = paint(this.parts[v], P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+        vcol[v * 3] = c.r; vcol[v * 3 + 1] = c.g; vcol[v * 3 + 2] = c.b;
+      }
+      for (let t = 0; t < n; t++) { const v = this.idx[t] * 3; nor[t * 3] = acc[v]; nor[t * 3 + 1] = acc[v + 1]; nor[t * 3 + 2] = acc[v + 2]; }
+    }
     for (let t = 0; t < n; t += 3) {
       const a = this.idx[t], b = this.idx[t + 1], c = this.idx[t + 2];
-      const colour = paint(this.parts[a], (P[a * 3] + P[b * 3] + P[c * 3]) / 3, (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3);
+      const perVertex = vcol && SOFT_PARTS.has(this.parts[a]);
+      const colour = perVertex ? null : paint(this.parts[a], (P[a * 3] + P[b * 3] + P[c * 3]) / 3, (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3);
       for (let j = 0; j < 3; j++) {
         const v = this.idx[t + j], o = t + j;
         for (let q = 0; q < 3; q++) pos[o * 3 + q] = P[v * 3 + q];
-        col[o * 3] = colour.r; col[o * 3 + 1] = colour.g; col[o * 3 + 2] = colour.b;
+        if (colour) { col[o * 3] = colour.r; col[o * 3 + 1] = colour.g; col[o * 3 + 2] = colour.b; }
+        else for (let q = 0; q < 3; q++) col[o * 3 + q] = vcol![v * 3 + q];
         for (let q = 0; q < 4; q++) { si[o * 4 + q] = this.si[v * 4 + q]; sw[o * 4 + q] = this.sw[v * 4 + q]; }
       }
     }
@@ -279,22 +385,62 @@ class Shells {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
-    geo.computeVertexNormals();
+    if (nor) {
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      // Which fur part each corner belongs to (-1: a feature, keeps its vertex colour).
+      const part = new Float32Array(n);
+      for (let t = 0; t < n; t++) part[t] = FUR.indexOf(this.parts[this.idx[t]]);
+      geo.setAttribute('aPart', new THREE.BufferAttribute(part, 1));
+    } else geo.computeVertexNormals();
     return geo;
   }
 }
 
-let material: THREE.MeshLambertMaterial | null = null;
-export function catMaterial(): THREE.MeshLambertMaterial {
-  material ??= new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
-  return material;
+/** The parts whose colour is painted per vertex in the soft look: the fur. */
+const SOFT_PARTS = new Set<Part>(['body', 'throat', 'head', 'ear', 'earIn', 'leg', 'paw', 'tail', 'muzzle', 'chin']);
+
+let polyMaterial: THREE.MeshLambertMaterial | null = null;
+/** Per-cat coat parameters for the soft shader. */
+export interface CoatParams { ph: Phenotype; genome: Genome; cols: Cols }
+
+/**
+ * Low-poly: one flat-shaded material shared by every cat. Soft: a material per cat (they all
+ * share one compiled program) carrying that cat's coat as uniforms, painted per pixel.
+ */
+export function catMaterial(coat?: CoatParams): THREE.MeshLambertMaterial {
+  if (!coat) {
+    polyMaterial ??= new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+    return polyMaterial;
+  }
+  const { ph, genome, cols } = coat;
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  m.userData.perCat = true;
+  m.customProgramCacheKey = () => 'cat-soft';
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, {
+      uGround: { value: cols.ground }, uMark: { value: cols.mark }, uPatch: { value: cols.patch }, uPatchMark: { value: cols.patchMark },
+      uPale: { value: cols.pale }, uWhite: { value: WHITE },
+      uCoat: { value: new THREE.Vector4(ph.allWhite ? 2 : ph.white, ph.tabby, ph.point ? 1 : 0, ph.patch >= 0 ? 1 : 0) },
+      uCoat2: { value: new THREE.Vector2(genome.mark * 37.7, genome.tail) },
+    });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aPart;\nvarying vec3 vRest;\nflat varying float vPart;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRest = position;\n  vPart = aPart;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest;\nflat varying float vPart;' + COAT_GLSL)
+      .replace('#include <color_fragment>', `
+  if (vPart >= 0.0) diffuseColor.rgb *= coat(int(vPart + 0.5), vRest);
+  else diffuseColor.rgb *= vColor.rgb;`);
+    softLight(shader);
+  };
+  return m;
 }
 
 /**
  * The cat's mesh at one level of detail, and the rest position of each bone. The bones do not
  * depend on the level of detail, so geometries of the same cat are interchangeable on one rig.
  */
-function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.BufferGeometry; pivots: P3[] } {
+function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geometry: THREE.BufferGeometry; pivots: P3[]; coat: CoatParams } {
   const ph = phenotype(genome, sex);
   // Lift the darkest coats a little (in linear light) so black cats keep their facets in shade.
   const c = (h: number) => {
@@ -522,19 +668,19 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
     [HXL, 0.014, HZ], [-HXL, 0.014, HZ],
     [FX, 0.014, FZ], [-FX, 0.014, FZ],
   ];
-  return { geometry: g.geometry((part, x, y, z) => coat(ph, genome, cols, part, x, y, z)), pivots };
+  return { geometry: g.geometry((part, x, y, z) => coat(ph, genome, cols, part, x, y, z), soft), pivots, coat: { ph, genome, cols } };
 }
 
 /** Just the mesh data for a cat at the given level of detail, to swap onto an existing rig. */
-export function catGeometry(genome: Genome, sex: Sex, detail: number): THREE.BufferGeometry {
-  return shape(genome, sex, detail).geometry;
+export function catGeometry(genome: Genome, sex: Sex, detail: number, soft = false): THREE.BufferGeometry {
+  return shape(genome, sex, detail, soft).geometry;
 }
 
 export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[] }
 
-/** A rigged cat at the distant level of detail. */
-export function buildCat(genome: Genome, sex: Sex): CatBuild {
-  const { geometry, pivots } = shape(genome, sex, DETAIL.far);
+/** A rigged cat at the distant level of detail, in the low-poly or the soft look. */
+export function buildCat(genome: Genome, sex: Sex, soft = false): CatBuild {
+  const { geometry, pivots, coat } = shape(genome, sex, DETAIL.far, soft);
   const bones: THREE.Bone[] = [];
   for (let i = 0; i < BONE_COUNT; i++) bones.push(new THREE.Bone());
   for (let i = 0; i < BONE_COUNT; i++) {
@@ -542,7 +688,7 @@ export function buildCat(genome: Genome, sex: Sex): CatBuild {
     bones[i].position.set(pivots[i][0] - (p >= 0 ? pivots[p][0] : 0), pivots[i][1] - (p >= 0 ? pivots[p][1] : 0), pivots[i][2] - (p >= 0 ? pivots[p][2] : 0));
     if (p >= 0) bones[p].add(bones[i]);
   }
-  const mesh = new THREE.SkinnedMesh(geometry, catMaterial());
+  const mesh = new THREE.SkinnedMesh(geometry, catMaterial(soft ? coat : undefined));
   mesh.add(bones[0]);
   mesh.bind(new THREE.Skeleton(bones));
   mesh.castShadow = true;
