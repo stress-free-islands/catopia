@@ -255,7 +255,7 @@ export function Cats() {
         if (nearest.includes(e)) {
           if (!e.near && !built) {
             const look = live.looks.get(e.pose.id);
-            if (look) { e.near = catGeometry(look.genome, look.sex, DETAIL.near, e.soft); built = true; }   // at most one build per pass
+            if (look) { e.near = catGeometry(look.genome, look.sex, e.soft ? DETAIL.nearSoft : DETAIL.near, e.soft); built = true; }   // at most one build per pass
           }
           if (e.near && e.mesh.geometry !== e.near) e.mesh.geometry = e.near;
         } else if (e.near) {

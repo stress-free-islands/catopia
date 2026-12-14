@@ -42,7 +42,7 @@ export const KNEE_Y = 0.135, KNEE_FWD = 0.055, HOCK_Y = 0.077, HOCK_BACK = 0.01;
 export const SHOULDER_Z = 0.135, HIP_Z = -0.165;
 
 /** Share of the full surface description kept at each level of detail. */
-export const DETAIL = { near: 0.5, far: 0.25 } as const;
+export const DETAIL = { near: 0.5, nearSoft: 0.75, far: 0.25 } as const;   // the soft look rounds the nearest cats' outlines a little further
 
 type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose'
   | 'eye' | 'lid' | 'pupil' | 'glint' | 'whisker';
@@ -162,16 +162,16 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
 }
 
 /** The fur parts the soft shader paints per pixel, in the order of the `aPart` attribute. */
-const FUR: Part[] = ['body', 'throat', 'head', 'ear', 'leg', 'paw', 'tail', 'muzzle', 'chin'];
+const FUR: Part[] = ['body', 'throat', 'head', 'ear', 'leg', 'paw', 'tail', 'muzzle', 'chin', 'eye', 'earIn'];   // 9 stands for every eye part
 
 /**
  * coat() again, in GLSL, for the soft look: the same markings painted per pixel from the rest
  * position, so stripes and patches stay sharp on a smooth body at any level of detail.
  */
 const COAT_GLSL = /* glsl */ `
-uniform vec3 uGround, uMark, uPatch, uPatchMark, uPale, uWhite;
+uniform vec3 uGround, uMark, uPatch, uPatchMark, uPale, uWhite, uEye, uLid, uEarIn;
 uniform vec4 uCoat;    // white extent (2: all white), tabby (0 solid, 1 striped, 2 spotted), point, has patches
-uniform vec2 uCoat2;   // seed of the markings, tail length
+uniform vec3 uCoat2;   // seed of the markings, tail length, fur length (1 short-haired, longer for a long-haired cat)
 float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float vnoise(vec3 p) {
@@ -233,6 +233,46 @@ vec3 coat(int part, vec3 p) {
   float pale = chin ? 0.6 : muzzle ? 0.45 : throat ? 0.4 : body ? 0.36 * sm(0.2, 0.15, y) : paw ? 0.15 : 0.0;
   return mix(mix(base, uWhite, pale), mark, s * (1.0 - pale));
 }
+// Fur: hairs lie along the body toward the tail, down the legs and up the ears. Two octaves of
+// noise stretched along that flow give single hairs and tufts; they fade out once a hair is
+// smaller than a pixel. At a marking's edge the hairs of both colours mingle, so stripes and
+// patches have a hairy rather than a painted edge, and each hair is a little lighter or darker
+// than its neighbours.
+// The eye, painted from its position in the eye's frame (x, y in units of the almond's half
+// axes; z the side): the iris out to the almond rim, a vertical slit pupil, a catch-light on
+// the same side of both eyes, a dark lid band, and the head's fur beyond it. The constants
+// match the model's (EA, EB: half axes; the almond is tilted 0.2 rad).
+const float EA = 0.0138, EB = 0.0108;
+vec3 eyePaint(vec3 e, vec3 headFur) {
+  float lx = e.x * EA, ly = e.y * EB, ct = cos(0.2), st = sin(0.2);
+  float u0 = (lx * ct + ly * st) / EA, v0 = (-lx * st + ly * ct) / EB;
+  float ca = cos(atan(v0, u0));
+  float f = length(vec2(u0, v0 / (1.0 - 0.3 * ca * ca)));          // 1 at the iris rim
+  float aa = fwidth(f) * 0.7 + 0.01;
+  float pr = length(vec2(e.x / 0.3, e.y / 0.86));                   // 1 at the pupil's edge
+  float gr = length(vec2((e.x - e.z * 0.275) / 0.196, (e.y - 0.389) / 0.25));   // 1 at the catch-light's edge
+  float paa = fwidth(pr) * 0.7 + 0.02;
+  vec3 iris = uEye * mix(1.2, 0.72, smoothstep(0.25, 1.0, f));
+  vec3 c = mix(iris, vec3(0.004, 0.004, 0.005), 1.0 - smoothstep(1.0 - paa, 1.0 + paa, pr));
+  c = mix(c, uWhite, (1.0 - smoothstep(0.85, 1.15, gr)) * 0.9);
+  c = mix(c, uLid, smoothstep(1.0 - aa, 1.0 + aa, f));
+  return mix(c, headFur, smoothstep(1.1, 1.24, f));
+}
+vec3 fur(int part, vec3 p, out float strand) {
+  bool leg = part == 4 || part == 5, ear = part == 3 || part == 10;
+  float len = uCoat2.z;
+  vec3 q = (leg || ear) ? vec3(p.x, p.y * 0.045 / len, p.z) : vec3(p.x, p.y, p.z * 0.045 / len);
+  float f = 400.0;
+  float hairs = vnoise(q * f), tufts = vnoise(q * f * 0.31 + 7.1);
+  float px = fwidth(p.x + p.y + p.z) * f;
+  float vis = 1.0 - smoothstep(0.5, 2.5, px);
+  strand = mix(0.5, hairs * 0.6 + tufts * 0.4, vis);
+  if (part == 10) return uEarIn * (0.93 + 0.14 * strand);
+  vec3 across = ((leg || ear) ? vec3(0.0, 0.006, 0.0) : vec3(0.0, 0.0, 0.006)) * len;
+  vec3 jitter = (vec3(vnoise(p * 140.0), vnoise(p * 140.0 + 3.0), vnoise(p * 140.0 + 9.0)) - 0.5) * 0.006 * len * vis;
+  vec3 c = coat(part, p + jitter + across * (strand - 0.5) * 2.0);
+  return c * (0.93 + 0.14 * strand);
+}
 `;
 
 /** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`, then facets them. */
@@ -241,14 +281,16 @@ class Shells {
   si: number[] = [];
   sw: number[] = [];
   parts: Part[] = [];
+  eye: number[] = [];   // per vertex: position in the eye's own frame (0 off the eyes), for the soft look's painted eyes
   idx: number[] = [];
   constructor(private detail: number) {}
 
-  private vert(p: P3, part: Part, s: Skin): number {
+  private vert(p: P3, part: Part, s: Skin, eye: P3 = [0, 0, 0]): number {
     this.pos.push(p[0], p[1], p[2]);
     this.si.push(s[0], s[1], 0, 0);
     this.sw.push(s[2], 1 - s[2], 0, 0);
     this.parts.push(part);
+    this.eye.push(eye[0], eye[1], eye[2]);
     return this.parts.length - 1;
   }
 
@@ -263,11 +305,13 @@ class Shells {
     part: Part | ((i: number, a: number) => Part);
     skin: (p: P3, i: number) => Skin;
     start?: P3 | 'flat' | 'open'; end?: P3 | 'flat' | 'open';
+    eye?: (i: number, a: number) => P3;   // the eye frame coordinate of a point (i = -1: the pole)
+    minSides?: number;
   }) {
     const v0 = this.parts.length, t0 = this.idx.length;
     const partOf = (i: number, a: number) => (typeof o.part === 'function' ? o.part(i, a) : o.part);
     const R = o.rings > 6 ? Math.max(3, Math.round(o.rings * this.detail)) : o.rings;
-    const S = Math.max(5, Math.round(o.sides * this.detail));
+    const S = Math.max(o.minSides ?? 5, Math.round(o.sides * this.detail));
     const grid: number[][] = [];
     for (let r = 0; r < R; r++) {
       const i = R === o.rings ? r : Math.round((r * (o.rings - 1)) / (R - 1));
@@ -275,7 +319,7 @@ class Shells {
       for (let k = 0; k < S; k++) {
         const a = ((k + 0.5) / S) * Math.PI * 2;
         const p = o.at(i, a);
-        ring.push(this.vert(p, partOf(i, a), o.skin(p, i)));
+        ring.push(this.vert(p, partOf(i, a), o.skin(p, i), o.eye?.(i, a)));
       }
       grid.push(ring);
     }
@@ -291,7 +335,7 @@ class Shells {
         p = [0, 0, 0];
         for (const q of ring) { p[0] += this.pos[q * 3] / ring.length; p[1] += this.pos[q * 3 + 1] / ring.length; p[2] += this.pos[q * 3 + 2] / ring.length; }
       }
-      const c = this.vert(p, partOf(i, 0), o.skin(p, i));
+      const c = this.vert(p, partOf(i, 0), o.skin(p, i), o.eye?.(-1, 0));
       for (let k = 0; k < ring.length; k++) {
         const a = ring[k], b = ring[(k + 1) % ring.length];
         if (flip) this.idx.push(c, b, a); else this.idx.push(c, a, b);
@@ -387,15 +431,32 @@ class Shells {
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
     if (nor) {
       geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-      // Which fur part each corner belongs to (-1: a feature, keeps its vertex colour).
-      const part = new Float32Array(n);
-      for (let t = 0; t < n; t++) part[t] = FUR.indexOf(this.parts[this.idx[t]]);
-      geo.setAttribute('aPart', new THREE.BufferAttribute(part, 1));
+      // Which fur part a triangle belongs to (9: the eyes; -1: a feature, keeps its vertex colour).
+      // Where two parts share one surface (throat on the body, chin and head on the muzzle, the
+      // inner ear), a triangle carries both and each corner says which it is, so the shader blends
+      // them across the triangle instead of switching at its edge.
+      const partA = new Float32Array(n), partB = new Float32Array(n), mix = new Float32Array(n), eye = new Float32Array(n * 3);
+      const code = (pt: Part) => (EYE_PARTS.has(pt) ? 9 : FUR.indexOf(pt));
+      for (let t = 0; t < n; t += 3) {
+        const a = code(this.parts[this.idx[t]]);
+        let b = a;
+        for (let j = 1; j < 3; j++) { const c = code(this.parts[this.idx[t + j]]); if (c !== a) { b = c; break; } }
+        for (let j = 0; j < 3; j++) {
+          const v = this.idx[t + j];
+          partA[t + j] = a; partB[t + j] = b; mix[t + j] = b !== a && code(this.parts[v]) === b ? 1 : 0;
+          eye[(t + j) * 3] = this.eye[v * 3]; eye[(t + j) * 3 + 1] = this.eye[v * 3 + 1]; eye[(t + j) * 3 + 2] = this.eye[v * 3 + 2];
+        }
+      }
+      geo.setAttribute('aPartA', new THREE.BufferAttribute(partA, 1));
+      geo.setAttribute('aPartB', new THREE.BufferAttribute(partB, 1));
+      geo.setAttribute('aMix', new THREE.BufferAttribute(mix, 1));
+      geo.setAttribute('aEye', new THREE.BufferAttribute(eye, 3));
     } else geo.computeVertexNormals();
     return geo;
   }
 }
 
+const EYE_PARTS = new Set<Part>(['eye', 'lid', 'pupil', 'glint']);
 /** The parts whose colour is painted per vertex in the soft look: the fur. */
 const SOFT_PARTS = new Set<Part>(['body', 'throat', 'head', 'ear', 'earIn', 'leg', 'paw', 'tail', 'muzzle', 'chin']);
 
@@ -413,24 +474,42 @@ export function catMaterial(coat?: CoatParams): THREE.MeshLambertMaterial {
     return polyMaterial;
   }
   const { ph, genome, cols } = coat;
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, alphaToCoverage: true });
   m.userData.perCat = true;
   m.customProgramCacheKey = () => 'cat-soft';
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGround: { value: cols.ground }, uMark: { value: cols.mark }, uPatch: { value: cols.patch }, uPatchMark: { value: cols.patchMark },
-      uPale: { value: cols.pale }, uWhite: { value: WHITE },
+      uPale: { value: cols.pale }, uWhite: { value: WHITE }, uEye: { value: cols.eye }, uLid: { value: PUPIL.clone().lerp(cols.nose, 0.18) },
+      uEarIn: { value: ph.allWhite || ph.white > 0.5 ? PINK : cols.earIn },
       uCoat: { value: new THREE.Vector4(ph.allWhite ? 2 : ph.white, ph.tabby, ph.point ? 1 : 0, ph.patch >= 0 ? 1 : 0) },
-      uCoat2: { value: new THREE.Vector2(genome.mark * 37.7, genome.tail) },
+      uCoat2: { value: new THREE.Vector3(genome.mark * 37.7, genome.tail, ph.long ? 1.6 : 1) },
     });
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aPart;\nvarying vec3 vRest;\nflat varying float vPart;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRest = position;\n  vPart = aPart;');
+      .replace('#include <common>', '#include <common>\nattribute float aPartA;\nattribute float aPartB;\nattribute float aMix;\nattribute vec3 aEye;\nvarying vec3 vRest;\nvarying vec3 vEye;\nvarying float vMix;\nflat varying vec2 vParts;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRest = position;\n  vEye = aEye;\n  vMix = aMix;\n  vParts = vec2(aPartA, aPartB);');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest;\nflat varying float vPart;' + COAT_GLSL)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRest;\nvarying vec3 vEye;\nvarying float vMix;\nflat varying vec2 vParts;' + COAT_GLSL)
       .replace('#include <color_fragment>', `
-  if (vPart >= 0.0) diffuseColor.rgb *= coat(int(vPart + 0.5), vRest);
-  else diffuseColor.rgb *= vColor.rgb;`);
+  float furRim = 0.0, furStrand = 0.5;
+  int partA = int(vParts.x + 0.5), partB = int(vParts.y + 0.5);
+  if (vParts.x > 8.5 && vParts.x < 9.5) {
+    float hs; vec3 headFur = fur(2, vRest, hs);
+    diffuseColor.rgb *= eyePaint(vEye, headFur);
+  } else if (vParts.x >= 0.0) {
+    vec3 c = fur(partA, vRest, furStrand);
+    if (partB != partA) { float sb; c = mix(c, fur(partB, vRest, sb), smoothstep(0.0, 1.0, vMix)); }
+    diffuseColor.rgb *= c;
+    // Fuzz: toward the silhouette the coat catches light like backlit fur, and the outline itself
+    // frays into single hairs (alpha to coverage, so the edge is softened by the multisampling).
+    float ndv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    furRim = pow(1.0 - ndv, 3.0);
+    float edge = smoothstep(0.84 - 0.14 * uCoat2.z, 1.0, 1.0 - ndv);
+    diffuseColor.a = 1.0 - edge * smoothstep(0.36, 0.6, furStrand + edge * 0.25);
+  } else diffuseColor.rgb *= vColor.rgb;`)
+      .replace('#include <opaque_fragment>', `
+  outgoingLight += outgoingLight * furRim * (0.6 + 1.0 * furStrand);
+  #include <opaque_fragment>`);
     softLight(shader);
   };
   return m;
@@ -579,12 +658,20 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
     };
     // Iris out to the rim, then a dark lid band that sinks into the face. A band takes its colour from its inner ring.
     const rf = fine ? [0.55, 1, 1, 1.3] : [1, 1, 1.3], rp: Part[] = fine ? ['eye', 'eye', 'lid', 'lid'] : ['eye', 'lid', 'lid'];
+    // The soft look paints the eye per pixel from its position in the eye's frame (EYE_GLSL), so
+    // the surface only has to be a smooth dome, kept round whatever the level of detail.
+    const eyeAt = (i: number, a: number): P3 => {
+      if (i < 0) return [0, 0, s];
+      const f = rf[i], lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.3 * Math.cos(a) ** 2);
+      return [(lx * Math.cos(tilt) - ly * Math.sin(tilt)) / ea, (lx * Math.sin(tilt) + ly * Math.cos(tilt)) / ebh, s];
+    };
     g.surface({
       rings: rf.length, sides: 18, skin: () => eb, end: 'open', start: onFace(0, 0, dome(0)),
       part: (i) => rp[i],
       at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.0022 : dome(rf[i])),
+      eye: soft ? eyeAt : undefined, minSides: soft ? 14 : undefined,
     });
-    if (fine) {
+    if (fine && !soft) {
       g.surface({                                        // slit pupil
         rings: 2, sides: 12, skin: () => eb, end: 'open', part: 'pupil', start: onFace(0, 0, dome(0) + 0.0005),
         at: (i, a) => {
@@ -596,6 +683,8 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
         rings: 2, sides: 8, skin: () => eb, end: 'open', part: 'glint', start: onFace(s * 0.0038, 0.0042, 0.0042),
         at: (i, a) => onFace(s * 0.0038 + Math.cos(a) * 0.0027 * (i ? 1 : 0.6), 0.0042 + Math.sin(a) * 0.0027 * (i ? 1 : 0.6), 0.004),
       });
+    }
+    if (fine) {
       for (let j = 0; j < 4; j++) {                      // whiskers
         const y0 = 0.2905 + j * 0.0028, y1 = 0.2875 + (j - 1.5) * 0.014, w = 0.0008;
         g.quad([s * 0.018, y0 - w, 0.3128], [s * 0.079, y1 - w * 0.3, 0.295], [s * 0.079, y1 + w * 0.3, 0.295], [s * 0.018, y0 + w, 0.3128], 'whisker', head);
@@ -676,7 +765,7 @@ export function catGeometry(genome: Genome, sex: Sex, detail: number, soft = fal
   return shape(genome, sex, detail, soft).geometry;
 }
 
-export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[] }
+export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[]; coat: CoatParams }
 
 /** A rigged cat at the distant level of detail, in the low-poly or the soft look. */
 export function buildCat(genome: Genome, sex: Sex, soft = false): CatBuild {
@@ -694,5 +783,5 @@ export function buildCat(genome: Genome, sex: Sex, soft = false): CatBuild {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
-  return { mesh, bones };
+  return { mesh, bones, coat };
 }
