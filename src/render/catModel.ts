@@ -343,7 +343,9 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   };
   const headAt = (u: number, a: number): P3 => {
     const [z, yc, rx, ry] = skull(u), sa = Math.sin(a);
-    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.298, 0.272, z);
+    // The cheeks start at the widest ring of the skull and are fullest under the eyes; starting
+    // behind it they stepped out from the neck's last ring.
+    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.247, 0.272, z) * smooth(0.3, 0.278, z);
     // The jaw fills out toward the front so the skull's underside meets the bottom of the
     // muzzle shell at its rear ring instead of stepping up above it.
     const jaw = 0.93 + 0.17 * smooth(0.255, 0.283, z);
@@ -361,9 +363,12 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
     [-0.218, 0.238, 0.016, 0.02, 0], [-0.196, 0.233, 0.046, 0.05, 0],
     [-0.14, 0.221, 0.06, 0.066, 0], [-0.055, 0.224, 0.054, 0.058, 0],
     [0.03, 0.213, 0.061, 0.072, 0], [0.105, 0.214, 0.059, 0.075, 0.012],
-    [0.137, 0.226, 0.052, 0.063, 0.033], [0.159, 0.253, 0.043, 0.044, 0.037],
-    [0.178, 0.279, 0.036, 0.031, 0.031], [0.195, 0.298, 0.034, 0.028, 0.026],
-    [0.21, 0.311, 0.04, 0.035, 0.018], [0.228, 0.318, SK.rx * 0.91, 0.045, 0.008],
+    [0.137, 0.226, 0.052, 0.063, 0.033], [0.159, 0.253, 0.044, 0.044, 0.037],
+    // The neck widens toward the skull over its whole upper half, and its underside deepens a
+    // little, so the head grows out of it. Narrowest right behind the skull, it left the back
+    // of the cheeks and jaw overhanging like the rim of a bowl on a stem.
+    [0.178, 0.2775, 0.039, 0.0335, 0.031], [0.195, 0.296, 0.041, 0.032, 0.026],
+    [0.21, 0.309, 0.048, 0.039, 0.018], [0.228, 0.318, SK.rx * 0.91, 0.045, 0.008],
   ], 55);
   const join = trunk.length;
   const faceSteps = 12;
