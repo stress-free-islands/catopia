@@ -34,7 +34,7 @@ export const SHOULDER_Z = 0.135, HIP_Z = -0.165;
 /** Share of the full surface description kept at each level of detail. */
 export const DETAIL = { near: 0.9, far: 0.33 } as const;
 
-type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose'
+type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose' | 'mouth'
   | 'eye' | 'lid' | 'pupil' | 'glint' | 'whisker';
 type Cols = Record<'ground' | 'mark' | 'patch' | 'patchMark' | 'pale' | 'eye' | 'nose' | 'earIn', THREE.Color>;
 type P3 = [number, number, number];
@@ -86,10 +86,11 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   const out = new THREE.Color();
   if (part === 'pupil') return out.copy(PUPIL);
   if (part === 'lid') return out.copy(PUPIL).lerp(cols.nose, 0.18);
+  if (part === 'mouth') return out.copy(cols.nose).lerp(cols.pale, 0.4).multiplyScalar(0.78);   // the lip in the crease: lighter than the nose
   if (part === 'eye') return out.copy(cols.eye);
   if (part === 'nose') return out.copy(cols.nose);
   if (part === 'glint') return out.setRGB(3, 3, 3);
-  if (part === 'whisker') return out.copy(WHITE);
+  if (part === 'whisker') return out.copy(WHITE).lerp(cols.ground, 0.63);
   if (part === 'earIn') return out.copy(ph.allWhite || ph.white > 0.5 ? PINK : cols.earIn);
   if (ph.allWhite) return out.copy(WHITE);
   const seed = g.mark * 37.7, ax = Math.abs(x), wl = ph.white;
@@ -137,7 +138,7 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
     else if (part === 'head') {
       const brow = smooth(0.338, 0.35, y) * smooth(0.1, 0.5, Math.sin(ax * 190 + 0.35));          // the forehead "M"
       const cheek = smooth(0.036, 0.046, ax) * smooth(0.288, 0.27, z) * smooth(0.3, 0.7, Math.sin(y * 300 + z * 110 + 1.2)) * smooth(0.345, 0.335, y);
-      s = Math.max(brow, cheek);
+      s = Math.max(brow * 0.68, cheek * 0.45);
     }
   } else {
     s = part === 'tail' ? smooth(0.1, 0.5, Math.sin(z * 95 + seed))
@@ -261,7 +262,13 @@ class Shells {
     const colors = new Float32Array(this.pos.length);
     this.parts.forEach((part, i) => {
       const k = i * 3;
-      paint(part, this.pos[k], this.pos[k + 1], this.pos[k + 2]).toArray(colors, k);
+      const x = this.pos[k], y = this.pos[k + 1], z = this.pos[k + 2];
+      const color = paint(part, x, y, z);
+      if (part === 'head' && z > 0.28 && y < 0.314) {
+        const pad = smooth(0.28, 0.31, z) * smooth(0.314, 0.296, y);
+        color.lerp(paint('muzzle', x, y, z), pad);
+      }
+      color.toArray(colors, k);
     });
     // Carry stripes along the bend instead of re-sampling a high-frequency
     // pattern on increasingly narrow rings around each joint.
@@ -337,7 +344,10 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   const headAt = (u: number, a: number): P3 => {
     const [z, yc, rx, ry] = skull(u), sa = Math.sin(a);
     const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.304, 0.28, z);
-    return [Math.cos(a) * rx * (1 + 0.13 * cheek), yc + sa * ry * (sa < 0 ? 0.93 : 1), z];
+    // The jaw fills out toward the front so the skull's underside meets the bottom of the
+    // muzzle shell at its rear ring instead of stepping up above it.
+    const jaw = 0.93 + 0.17 * smooth(0.255, 0.283, z);
+    return [Math.cos(a) * rx * (1 + 0.13 * cheek), yc + sa * ry * (sa < 0 ? jaw : 1), z];
   };
   // One uninterrupted skin from rump to face. Tilt each ring by giving
   // the nape and bib different depths, leaving space under the jaw.
@@ -379,7 +389,12 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
       : i >= 29 && Math.sin(a) < -0.2 ? 'throat' : 'body',
     at: (i, a) => {
       if (i >= join) return headAt(0.5 + (i - join) / (2 * faceSteps), a);
-      const [z, y, rx, ry, tilt] = trunk[i];
+      const [z, y, rx0, ry0, tilt] = trunk[i];
+      // Behind the hips the rings follow the back half of an ellipsoid (centre z -0.14, half-length
+      // 0.0806), so the rump closes in a round cap at the tail root rather than a straight cone
+      // that read as a dish around the tail.
+      const cap = z < -0.14 ? Math.sqrt(Math.max(0, 1 - ((z + 0.14) / 0.0806) ** 2)) : 1;
+      const rx = cap < 1 ? 0.06 * cap : rx0, ry = cap < 1 ? 0.066 * cap : ry0;
       const sa = Math.sin(a);
       const fullness = 1 + (fl - 1) * (1 - smooth(30, 49, i));
       const pear = 0.12 * (1 - smooth(28, 42, i));
@@ -408,29 +423,49 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   // forehead as the bridge of the nose, then whisker pads, a chin and a small triangular nose.
   // A cat's nose sits only a little ahead of its eyes, and the front of the muzzle is broad and
   // rounded rather than pointed.
-  const snout = spline([[0.28, 0.299, 0.029, 0.024], [0.296, 0.2985, 0.026, 0.0205], [0.306, 0.298, 0.0215, 0.016], [0.3125, 0.2975, 0.0165, 0.0115]], 7);
+  // Up close the muzzle shell ends behind the whisker pads and chin, which form the front; far
+  // off it runs to the tip on its own.
+  const snout = spline([[0.28, 0.299, 0.029, 0.024], [0.294, 0.2985, 0.0265, 0.021], [0.303, 0.298, 0.023, 0.018], [0.309, 0.2975, 0.018, 0.014]], 7);
   g.surface({
-    rings: snout.length, sides: 14, skin: () => head, start: 'open', end: [0, 0.2975, 0.3158],
+    rings: snout.length, sides: 14, skin: () => head, start: 'open', end: [0, 0.2975, fine ? 0.3118 : 0.3158],
     part: (_, a) => (Math.sin(a) > 0.3 ? 'head' : Math.sin(a) < -0.5 ? 'chin' : 'muzzle'),
     at: (i, a) => [Math.cos(a) * snout[i][2], snout[i][1] + Math.sin(a) * snout[i][3], snout[i][0]],
   });
   if (fine) {
-    for (const s of [1, -1]) g.blob([s * 0.011, 0.2925, 0.3062], [0.0132, 0.0106, 0.0102], 6, 10, 'muzzle', head);
-    // Trace the philtrum and both shallow curves under the whisker pads.
-    g.quad([-0.0007, 0.3, 0.316], [0.0007, 0.3, 0.316],
-      [0.0007, 0.294, 0.316], [-0.0007, 0.294, 0.316], 'lid', head);
-    for (const side of [-1, 1]) {
-      const lip = (u: number, dy: number): P3 => [
-        side * u * 0.012, 0.294 - 0.004 * Math.sin(u * 2.7) + dy, 0.316 + u * 0.001,
-      ];
-      for (let i = 0; i < 6; i++) {
-        const a = i / 6, b = (i + 1) / 6;
-        g.quad(lip(a, -0.0007), lip(b, -0.0007), lip(b, 0.0007), lip(a, 0.0007), 'lid', head);
+    // The two whisker pads and the chin pad press together as on a real cat: the mouth is the
+    // crease where they meet, with the philtrum the valley between the pads, so no line is drawn.
+    const padC: P3 = [0.0105, 0.2925, 0.3055], padR: P3 = [0.0128, 0.0104, 0.01];
+    const chinC: P3 = [0, 0.2855, 0.304], chinR: P3 = [0.01, 0.0084, 0.0092];   // as tall as it is deep: round from the side
+    for (const s of [1, -1]) g.blob([s * padC[0], padC[1], padC[2]], padR, 6, 10, 'muzzle', head);
+    g.blob(chinC, chinR, 5, 8, 'chin', head);
+    // The lip is a fine light line laid in the crease where each pad meets the chin, found by
+    // bisection on the two ellipsoids, and the philtrum the valley between the pads up to the nose.
+    const frontOf = (c: P3, r: P3, x: number, y: number) => {
+      const q = 1 - ((Math.abs(x) - c[0]) / r[0]) ** 2 - ((y - c[1]) / r[1]) ** 2;
+      return q < 0 ? -1 : c[2] + r[2] * Math.sqrt(q);
+    };
+    const crease = (x: number): P3 => {
+      let lo = chinC[1], hi = padC[1];
+      for (let i = 0; i < 24; i++) {
+        const y = (lo + hi) / 2;
+        if (frontOf(padC, padR, x, y) > frontOf(chinC, chinR, x, y)) hi = y; else lo = y;
       }
+      return [x, lo, Math.max(frontOf(padC, padR, x, lo), frontOf(chinC, chinR, x, lo)) + 0.0003];
+    };
+    const w = 0.00045;
+    for (const side of [1, -1]) {
+      const pts = Array.from({ length: 7 }, (_, i) => crease(side * i * 0.0015));
+      for (let i = 0; i < 6; i++) g.quad([pts[i][0], pts[i][1] - w, pts[i][2]], [pts[i + 1][0], pts[i + 1][1] - w, pts[i + 1][2]],
+        [pts[i + 1][0], pts[i + 1][1] + w, pts[i + 1][2]], [pts[i][0], pts[i][1] + w, pts[i][2]], 'mouth', head);
     }
-    g.blob([0, 0.2818, 0.3005], [0.0108, 0.0078, 0.0102], 5, 8, 'chin', head);
+    const top = crease(0)[1];
+    const valley = (y: number): P3 => [0, y, frontOf(padC, padR, 0, y) + 0.0003];
+    for (let i = 0; i < 4; i++) {
+      const a = valley(top + (0.2983 - top) * i / 4), b = valley(top + (0.2983 - top) * (i + 1) / 4);
+      g.quad([-w, a[1], a[2]], [w, a[1], a[2]], [w, b[1], b[2]], [-w, b[1], b[2]], 'mouth', head);
+    }
   }
-  g.blob([0, 0.3035, 0.3152], [0.0076, 0.0052, 0.0038], fine ? 4 : 2, 8, 'nose', head, (p) => { if (p[1] < 0.3035) p[0] *= 0.5; });
+  g.blob([0, 0.3035, fine ? 0.3118 : 0.3152], [0.0076, 0.0052, 0.0038], fine ? 4 : 2, 8, 'nose', head, (p) => { if (p[1] < 0.3035) p[0] *= 0.5; });
 
   const eyeC: P3 = [0.0262, 0.3232, 0];
   eyeC[2] = faceZ(eyeC[0], eyeC[1]);
@@ -531,7 +566,9 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
 
     // Begin at the upper arm / thigh. The shoulder blade and haunch
     // are now formed by the flank itself.
-    const lower = prof.slice(front ? 10 : 9);
+    // Join below the brisket so the inner arm cannot fold back up
+    // through the belly when the spine pitches into a seated pose.
+    const lower = prof.slice(front ? 15 : 9);
     const [ring] = g.surface({
       rings: lower.length, sides: 16, part: 'leg', start: 'open',
       at: (i, a) => [x + s * lower[i][4] + Math.cos(a) * lower[i][1] * fl, lower[i][0], z + lower[i][3] + Math.sin(a) * lower[i][2] * fl],
@@ -554,9 +591,17 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
           return g.pos[3 * v + axis] * (1 - t) + (a + (b - a) * (u - j)) * t;
         };
         const fullness = Math.max(0, Math.cos(2 * Math.PI * i / rim.length));
-        const bulge = (front ? 0.009 : 0.012) * fullness * Math.sin(Math.PI * t);
+        const bulge = (front ? 0.006 : 0.012) * fullness * Math.sin(Math.PI * t);
         const vertex = g.vert([blend(0) + s * bulge, blend(1), blend(2)], 'leg',
           [up, front ? B.SPINE : B.HIPS, t]);
+        if (front) {
+          // Match the forearm rotation at the elbow rather than jumping
+          // from an upper-arm-only influence to a flexed forearm.
+          const elbow = smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, lower[0][0]);
+          g.si[4 * vertex + 2] = lo;
+          g.sw[4 * vertex] = t * elbow;
+          g.sw[4 * vertex + 2] = t * (1 - elbow);
+        }
         g.coatBlends.push({ vertex, flank: v, a: foot(j), b: foot(j + 1), u: u - j, t });
         return vertex;
       });

@@ -22,7 +22,7 @@ import { FreshWater, Ocean, makeHeightTexture } from './Water';
 
 /** Drives time, light, fog and the shadow frustum once per frame, before anything else updates. */
 function Atmosphere() {
-  const { scene } = useThree();
+  const { scene, gl } = useThree();
   const sun = useRef<THREE.DirectionalLight>(null!);
   const hemi = useRef<THREE.HemisphereLight>(null!);
   const fog = useMemo(() => new THREE.FogExp2(0xffffff, 0.001), []);
@@ -33,6 +33,26 @@ function Atmosphere() {
     return () => { scene.fog = null; };
   }, [scene, fog]);
 
+  // A variance shadow map stores each texel's mean depth and its spread, and three allocates it
+  // in half floats: 11 bits over the shadow camera's 440 units is a step of 0.2 units, so the
+  // soft edge of a cat's shadow came out as a few flat levels. Swap in full-float targets once
+  // three has made its own (it remakes the map on its first render, when the shadow type is
+  // set); the light disposes them with the rest of its shadow.
+  const floatShadows = gl.extensions.has('EXT_color_buffer_float') && gl.extensions.has('OES_texture_float_linear');
+  const floatShadowMap = (shadow: THREE.DirectionalLightShadow) => {
+    const n = shadow.mapSize.x;
+    const map = new THREE.WebGLRenderTarget(n, n, {
+      format: THREE.RGFormat, type: THREE.FloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
+    });
+    const depth = new THREE.DepthTexture(n, n, THREE.FloatType);
+    depth.format = THREE.DepthFormat; depth.compareFunction = null;
+    depth.minFilter = THREE.NearestFilter; depth.magFilter = THREE.NearestFilter;
+    map.depthTexture = depth;
+    shadow.map?.depthTexture?.dispose(); shadow.map?.dispose(); shadow.mapPass?.dispose();
+    shadow.map = map;
+    shadow.mapPass = new THREE.WebGLRenderTarget(n, n, { format: THREE.RGFormat, type: THREE.FloatType });
+  };
+
   useFrame((_, rawDt) => {
     const isl = live.island;
     if (!isl) return;
@@ -41,11 +61,12 @@ function Atmosphere() {
     updateAtmosphere(PRESETS[isl.presetId], simNow(), live.weather, dt);
 
     const light = sun.current;
+    if (floatShadows && light.shadow.map && light.shadow.map.texture.type !== THREE.FloatType) floatShadowMap(light.shadow);
     light.color.copy(U.lightCol.value);
     light.intensity = atmo.lightIntensity;
     // Fit the shadow map to what the camera is looking at, snapped to texels to avoid shimmer.
-  // (Variance shadow maps: the map itself is blurred, radius 3 texels with 8 samples, so a shadow's
-  // edge is a short even penumbra. Three's PCF, which samples a 5-tap disc rotated by per-pixel
+    // (Variance shadow maps: the map itself is blurred, radius 3 texels with 8 samples, so a shadow's
+    // edge is a short even penumbra. Three's PCF, which samples a 5-tap disc rotated by per-pixel
   // noise, left the penumbra a grain of dots at any radius wide enough to hide the texel steps.)
     const range = camFocus.range;
     const cam = light.shadow.camera;
@@ -75,7 +96,7 @@ function Atmosphere() {
         castShadow
         shadow-mapSize={[1536, 1536]}
         shadow-radius={3}
-        shadow-blurSamples={6}
+        shadow-blurSamples={8}
         shadow-bias={-0.00019}
         shadow-camera-near={20}
         shadow-camera-far={460}
