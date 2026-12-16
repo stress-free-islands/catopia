@@ -328,6 +328,7 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   const tailL = 0.1 * genome.tail;
   const earH = 0.07 * genome.ear;
   const FX = 0.045, HX = 0.05, FZ = SHOULDER_Z, HZ = HIP_Z;   // leg roots
+  const HAM = 0.6, FLANK = 0.4;   // how far the upper back and front of a thigh are held to the hips rather than the femur
   // The hind leg comes in below the hip: the knee sits a little inboard of it and the hock and
   // foot further still, so from behind the feet stand under the hips rather than at their width.
   const HXK = HX - 0.009, HXL = HX - 0.0135;
@@ -579,13 +580,28 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
     // Join below the brisket so the inner arm cannot fold back up
     // through the belly when the spine pitches into a seated pose.
     const lower = prof.slice(front ? 15 : 9);
-    const [ring] = g.surface({
+    const tube = g.surface({
       rings: lower.length, sides: 16, part: 'leg', start: 'open',
       at: (i, a) => [x + s * lower[i][4] + Math.cos(a) * lower[i][1] * fl, lower[i][0], z + lower[i][3] + Math.sin(a) * lower[i][2] * fl],
       skin: (p) => (front ? (p[1] > 0.045 ? [up, lo, smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])])
         : p[1] > 0.105 ? [up, kn, smooth(KNEE_Y - 0.02, KNEE_Y + 0.02, p[1])]
         : p[1] > 0.045 ? [kn, lo, smooth(HOCK_Y - 0.017, HOCK_Y + 0.018, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])]),
     });
+    const ring = tube[0];
+    if (!front) {
+      // The upper thigh hangs from the pelvis as much as from the femur: its back is held partway
+      // to the hips, easing off toward the knee, and its front a little less. Carried wholly by
+      // the thigh bone, the back swung out behind the rump as a rigid corner when the leg
+      // stretched back in a walk or gallop, a triangle of haunch standing clear of the body, and
+      // the front rode up over the flank as a flap when the leg was gathered under or tucked.
+      for (const row of tube) for (const q of row) {
+        const y = g.pos[3 * q + 1], behind = (z + 0.19 - y) - g.pos[3 * q + 2];   // behind the line from hip to knee
+        const hold = HAM * smooth(0, 0.04, behind) * smooth(0.11, 0.175, y) + FLANK * smooth(0.02, 0.06, -behind) * smooth(0.125, 0.175, y);
+        if (hold <= 0) continue;
+        g.sw[4 * q] *= 1 - hold; g.sw[4 * q + 1] *= 1 - hold;
+        g.si[4 * q + 2] = B.HIPS; g.sw[4 * q + 2] = hold;
+      }
+    }
     // Triangulate the annulus in angular order, reusing both loops.
     const offset = s > 0 ? 0 : Math.floor(ring.length / 2);
     const foot = (j: number) => ring[(j + offset) % ring.length];
@@ -602,8 +618,12 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
         };
         const fullness = Math.max(0, Math.cos(2 * Math.PI * i / rim.length));
         const bulge = (front ? 0.006 : 0.012) * fullness * Math.sin(Math.PI * t);
+        // Toward the leg the skin turns from the body to the upper leg, as far as the leg's own
+        // top ring follows it there (the back of a thigh is held partway to the hips).
+        const limb = (q: number) => g.si[4 * q] === up ? g.sw[4 * q] : 0;
+        const reach = limb(foot(j)) + (limb(foot(j + 1)) - limb(foot(j))) * (u - j);
         const vertex = g.vert([blend(0) + s * bulge, blend(1), blend(2)], 'leg',
-          [up, front ? B.SPINE : B.HIPS, t]);
+          [up, front ? B.SPINE : B.HIPS, t * (front ? 1 : reach)]);
         if (front) {
           // Match the forearm rotation at the elbow rather than jumping
           // from an upper-arm-only influence to a flexed forearm.
