@@ -314,12 +314,14 @@ export function CameraRig() {
         if (state.screen === 'create' && state.focusCats) {
           const who = (state.selected !== null ? catWorld.get(state.selected) : undefined) ?? { x: isl.spawn.x, z: isl.spawn.z };
           st.dtx = who.x; st.dtz = who.z;
-          st.ddist = viewOverride.dist ?? (state.selected !== null && catWorld.has(state.selected) ? 4.2 : 9.5);
-          st.dpitch = viewOverride.pitch ?? 0.24;
+          st.ddist = viewOverride.dist ?? (state.selected !== null && catWorld.has(state.selected) ? 2.45 : 9.5);
+          st.dpitch = viewOverride.pitch ?? (subject ? 0.095 : 0.24);
         } else if (state.screen === 'create' && viewOverride.dist === undefined) {
           st.dtx = st.home.x; st.dtz = st.home.z; st.ddist = st.home.dist; st.dpitch = 0.32;
         }
-        if (st.time - st.lastInput > 2.5 && viewOverride.yaw === undefined) st.dyaw += dt * (state.screen === 'create' && state.focusCats ? 0.05 : 0.022);
+        if (state.screen === 'create' && state.focusCats && subject && viewOverride.yaw === undefined && st.time - st.lastInput > 2.5) {
+          st.dyaw = angleTo(st.dyaw, subject.heading + 0.24, damp(1.6, dt));
+        } else if (st.time - st.lastInput > 2.5 && viewOverride.yaw === undefined) st.dyaw += dt * (state.screen === 'create' && state.focusCats ? 0.05 : 0.022);
       }
       const k = damp(5, dt);
       st.tx += (st.dtx - st.tx) * k;
@@ -331,7 +333,7 @@ export function CameraRig() {
       const cp = Math.cos(st.pitch);
       pos.set(st.tx + Math.sin(st.yaw) * cp * st.dist, st.ty + Math.sin(st.pitch) * st.dist, st.tz + Math.cos(st.yaw) * cp * st.dist);
       // Aim a little above the subject so the horizon and sky share the frame.
-      look.set(st.tx, st.ty + st.dist * 0.075, st.tz);
+      look.set(st.tx, st.ty + st.dist * (state.screen === 'create' && state.focusCats && subject ? 0 : 0.075), st.tz);
       // Shift the framing right while a panel covers the left of the screen.
       if (state.screen === 'create' || state.screen === 'home') {
         const off = st.dist * 0.16;

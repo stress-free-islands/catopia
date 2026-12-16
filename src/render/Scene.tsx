@@ -54,6 +54,7 @@ function Atmosphere() {
       cam.updateProjectionMatrix();
     }
     const texel = (range * 2) / light.shadow.mapSize.x;
+    light.shadow.normalBias = Math.min(0.35, texel * 2.0);
     const fx = Math.round(camFocus.point.x / texel) * texel, fz = Math.round(camFocus.point.z / texel) * texel;
     light.target.position.set(fx, 0, fz);
     light.position.set(fx, 0, fz).addScaledVector(U.lightDir.value, 220);
@@ -72,11 +73,10 @@ function Atmosphere() {
       <directionalLight
         ref={sun}
         castShadow
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[1536, 1536]}
         shadow-radius={3}
-        shadow-blurSamples={8}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.35}
+        shadow-blurSamples={6}
+        shadow-bias={-0.00019}
         shadow-camera-near={20}
         shadow-camera-far={460}
       />
@@ -100,7 +100,7 @@ function AdaptiveResolution() {
     s.n = 0;
     const target = 1 / (getState().fps60 ? 60 : 30);
     const max = Math.min(window.devicePixelRatio || 1, 1.5);
-    if (avg > target * 1.3 && s.dpr > 0.7) {
+    if (avg > target * 1.18 && s.dpr > 0.7) {
       s.dpr = Math.max(0.7, s.dpr - 0.15);
       s.calm = 0;
       setDpr(s.dpr);

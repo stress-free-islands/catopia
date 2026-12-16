@@ -1,4 +1,4 @@
-/** Low-poly island terrain (flat-shaded, per-face colours) and distant mountain silhouettes. */
+/** Smooth terrain sharing the simulation grid and distant mountain silhouettes. */
 import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { Noise2D } from '../sim/noise';
@@ -38,30 +38,14 @@ export function Terrain({ island }: { island: Island }) {
       vc[o * 3] = c.r; vc[o * 3 + 1] = c.g; vc[o * 3 + 2] = c.b;
     }
 
-    const tris = GRID * GRID * 2;
-    const pos = new Float32Array(tris * 9), nor = new Float32Array(tris * 9), colors = new Float32Array(tris * 9);
-    const rng = new Rng(hashString(`facets|${island.seed}`));
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), nrm = new THREE.Vector3();
-    let k = 0;
-    const tri = (o0: number, o1: number, o2: number) => {
-      const os = [o0, o1, o2];
-      a.set(vx(o0 % N), H[o0], vx(Math.floor(o0 / N)));
-      b.set(vx(o1 % N), H[o1], vx(Math.floor(o1 / N)));
-      d.set(vx(o2 % N), H[o2], vx(Math.floor(o2 / N)));
-      nrm.copy(b).sub(a).cross(d.clone().sub(a)).normalize();
-      // One colour per facet: the average of its corners, nudged for a hand-cut look.
-      let r = 0, g = 0, bl = 0;
-      for (const o of os) { r += vc[o * 3]; g += vc[o * 3 + 1]; bl += vc[o * 3 + 2]; }
-      const jit = 0.94 + rng.next() * 0.12;
-      r = (r / 3) * jit; g = (g / 3) * jit; bl = (bl / 3) * jit;
-      const pts = [a, b, d];
-      for (let v = 0; v < 3; v++) {
-        pos[k] = pts[v].x; pos[k + 1] = pts[v].y; pos[k + 2] = pts[v].z;
-        nor[k] = nrm.x; nor[k + 1] = nrm.y; nor[k + 2] = nrm.z;
-        colors[k] = r; colors[k + 1] = g; colors[k + 2] = bl;
-        k += 3;
-      }
-    };
+    const pos = new Float32Array(vc.length);
+    for (let o = 0; o < N * N; o++) {
+      pos[o * 3] = vx(o % N);
+      pos[o * 3 + 1] = H[o];
+      pos[o * 3 + 2] = vx(Math.floor(o / N));
+    }
+    const indices: number[] = [];
+    const tri = (a: number, b: number, c: number) => indices.push(a, b, c);
     // Same diagonal split as triHeight() in the simulation, so cats stand exactly on this surface.
     for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
       const o = j * N + i;
@@ -70,8 +54,9 @@ export function Terrain({ island }: { island: Island }) {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    g.setAttribute('color', new THREE.BufferAttribute(vc, 3));
     g.computeBoundingSphere();
     return g;
   }, [island]);

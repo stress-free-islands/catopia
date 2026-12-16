@@ -226,7 +226,7 @@ export function Cats() {
       e.holder.scale.setScalar(scale);
       e.holder.visible = id !== hideId;
       const kitten = c.scale < 0.78 ? 1 + (0.78 - c.scale) * 0.75 : 1;
-      poseCat(e.rig, anim, mv / scale, dt, kitten);
+      poseCat(e.rig, anim, mv / scale, dt, kitten, state.hovered === id || state.selected === id);
       catWorld.set(id, p);
     }
 

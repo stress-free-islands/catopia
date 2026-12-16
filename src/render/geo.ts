@@ -1,4 +1,4 @@
-/** Small builder for low-poly, flat-shaded, vertex-coloured geometry with per-vertex wind sway. */
+/** Small builder for vertex-coloured geometry with per-vertex wind sway. */
 import * as THREE from 'three';
 
 const hash1 = (n: number) => {
@@ -68,14 +68,14 @@ export class Geo {
   /** A lumpy low-poly blob (canopies, bushes, rocks). */
   blob(center: THREE.Vector3, radius: THREE.Vector3, detail: number, seed: number, lump: number,
     colour: (centroid: THREE.Vector3, normal: THREE.Vector3) => THREE.Color, sway: (v: THREE.Vector3) => number = () => 0, tint = 0) {
-    const ico = new THREE.IcosahedronGeometry(1, detail);
+    const ico = new THREE.IcosahedronGeometry(1, detail + 1);
     const pos = ico.getAttribute('position');
     const v = new THREE.Vector3();
     // Jitter consistently per unique position so shared corners stay welded.
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i);
       const h = hash1(Math.round(v.x * 50) * 7.3 + Math.round(v.y * 50) * 13.7 + Math.round(v.z * 50) * 29.1 + seed * 91.7);
-      v.multiplyScalar(1 + (h - 0.5) * 2 * lump);
+      v.multiplyScalar(1 + (h - 0.5) * 0.8 * lump);
       pos.setXYZ(i, v.x, v.y, v.z);
     }
     const m = new THREE.Matrix4().compose(center, new THREE.Quaternion().setFromEuler(new THREE.Euler(seed * 3.1, seed * 7.7, seed * 1.3)), radius);
@@ -85,16 +85,43 @@ export class Geo {
 
   build(normalsUp = false): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    g.setAttribute('aSway', new THREE.Float32BufferAttribute(this.s, 1));
-    g.setAttribute('aTint', new THREE.Float32BufferAttribute(this.t, 1));
     if (normalsUp) {
+      g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+      g.setAttribute('aSway', new THREE.Float32BufferAttribute(this.s, 1));
+      g.setAttribute('aTint', new THREE.Float32BufferAttribute(this.t, 1));
       // Ground cover is lit like the ground it grows from, which reads softer than faceted blades.
       const n = new Float32Array(this.p.length);
       for (let i = 0; i < n.length; i += 3) { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
       g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
-    } else g.computeVertexNormals();
+    } else {
+      // Weld each reusable plant/rock template once, averaging baked light across seams.
+      const lookup = new Map<string, number>();
+      const indices: number[] = [], counts: number[] = [];
+      const positions: number[] = [], colors: number[] = [], wind: number[] = [], tint: number[] = [];
+      for (let i = 0; i < this.s.length; i++) {
+        const k = 3 * i;
+        const key = [this.p[k], this.p[k + 1], this.p[k + 2], this.s[i], this.t[i]].join(',');
+        let j = lookup.get(key);
+        if (j === undefined) {
+          j = counts.length;
+          lookup.set(key, j);
+          positions.push(this.p[k], this.p[k + 1], this.p[k + 2]);
+          wind.push(this.s[i]); tint.push(this.t[i]);
+          counts.push(0); colors.push(0, 0, 0);
+        }
+        indices.push(j);
+        counts[j]++;
+        for (let c = 0; c < 3; c++) colors[3 * j + c] += this.c[k + c];
+      }
+      for (let i = 0; i < colors.length; i++) colors[i] /= counts[Math.floor(i / 3)];
+      g.setIndex(indices);
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      g.setAttribute('aSway', new THREE.Float32BufferAttribute(wind, 1));
+      g.setAttribute('aTint', new THREE.Float32BufferAttribute(tint, 1));
+      g.computeVertexNormals();
+    }
     g.computeBoundingSphere();
     return g;
   }

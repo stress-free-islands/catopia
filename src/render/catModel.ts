@@ -1,13 +1,4 @@
-/**
- * Procedural low-poly cat: one flat-shaded skinned mesh (a single draw call per cat) on a 19-bone
- * rig. The shape follows a real cat's build: a round head with a short muzzle on a short neck, a
- * deep chest and tucked waist, slim legs with elbow and hock, a thin tail, almond eyes. Every facet
- * is one flat colour painted from the cat's genome, so each individual is recognisable and kittens
- * visibly take after their parents.
- *
- * The cat is described once, as smooth surfaces, and thinned out to a chosen level of detail, so a
- * distant cat and a close one are the same animal with fewer or more facets.
- */
+/** Indexed skinned shells share smooth normals and inherited coat colours at both distances. */
 import * as THREE from 'three';
 import { phenotype, type Genome, type Phenotype, type Sex } from '../sim/genetics';
 
@@ -41,7 +32,7 @@ export const KNEE_Y = 0.135, KNEE_FWD = 0.055, HOCK_Y = 0.077, HOCK_BACK = 0.01;
 export const SHOULDER_Z = 0.135, HIP_Z = -0.165;
 
 /** Share of the full surface description kept at each level of detail. */
-export const DETAIL = { near: 0.5, far: 0.25 } as const;
+export const DETAIL = { near: 0.9, far: 0.33 } as const;
 
 type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose'
   | 'eye' | 'lid' | 'pupil' | 'glint' | 'whisker';
@@ -97,7 +88,8 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   if (part === 'lid') return out.copy(PUPIL).lerp(cols.nose, 0.18);
   if (part === 'eye') return out.copy(cols.eye);
   if (part === 'nose') return out.copy(cols.nose);
-  if (part === 'glint' || part === 'whisker') return out.copy(WHITE);
+  if (part === 'glint') return out.setRGB(3, 3, 3);
+  if (part === 'whisker') return out.copy(WHITE);
   if (part === 'earIn') return out.copy(ph.allWhite || ph.white > 0.5 ? PINK : cols.earIn);
   if (ph.allWhite) return out.copy(WHITE);
   const seed = g.mark * 37.7, ax = Math.abs(x), wl = ph.white;
@@ -160,16 +152,17 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   return out.lerp(WHITE, pale).lerp(mark, s * (1 - pale));
 }
 
-/** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`, then facets them. */
+/** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`. */
 class Shells {
   pos: number[] = [];
   si: number[] = [];
   sw: number[] = [];
   parts: Part[] = [];
   idx: number[] = [];
+  coatBlends: { vertex: number; flank: number; a: number; b: number; u: number; t: number }[] = [];
   constructor(private detail: number) {}
 
-  private vert(p: P3, part: Part, s: Skin): number {
+  vert(p: P3, part: Part, s: Skin): number {
     this.pos.push(p[0], p[1], p[2]);
     this.si.push(s[0], s[1], 0, 0);
     this.sw.push(s[2], 1 - s[2], 0, 0);
@@ -187,6 +180,7 @@ class Shells {
     at: (i: number, a: number) => P3;
     part: Part | ((i: number, a: number) => Part);
     skin: (p: P3, i: number) => Skin;
+    omitQuad?: (row: number, column: number, rows: number, sides: number) => boolean;
     start?: P3 | 'flat' | 'open'; end?: P3 | 'flat' | 'open';
   }) {
     const v0 = this.parts.length, t0 = this.idx.length;
@@ -205,6 +199,7 @@ class Shells {
       grid.push(ring);
     }
     for (let i = 0; i < R - 1; i++) for (let k = 0; k < S; k++) {
+      if (o.omitQuad?.(i, k, R, S)) continue;
       const a = grid[i][k], b = grid[i][(k + 1) % S], c = grid[i + 1][(k + 1) % S], d = grid[i + 1][k];
       this.idx.push(a, b, c, a, c, d);
     }
@@ -238,6 +233,7 @@ class Shells {
         + (ux * vy - uy * vx) * ((P[a + 2] + P[b + 2] + P[c + 2]) / 3 - cz);
     }
     if (facing < 0) for (let t = t0; t < this.idx.length; t += 3) { const s = this.idx[t + 1]; this.idx[t + 1] = this.idx[t + 2]; this.idx[t + 2] = s; }
+    return grid;
   }
 
   /** An ellipsoid with its poles on the Z axis. `warp` can reshape it. */
@@ -260,25 +256,27 @@ class Shells {
     this.idx.push(i[0], i[1], i[2], i[0], i[2], i[3]);
   }
 
-  /** The finished geometry: every triangle stands alone with one flat colour, painted at its centre. */
+
   geometry(paint: (part: Part, x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
-    const n = this.idx.length, P = this.pos;
-    const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
-    for (let t = 0; t < n; t += 3) {
-      const a = this.idx[t], b = this.idx[t + 1], c = this.idx[t + 2];
-      const colour = paint(this.parts[a], (P[a * 3] + P[b * 3] + P[c * 3]) / 3, (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3);
-      for (let j = 0; j < 3; j++) {
-        const v = this.idx[t + j], o = t + j;
-        for (let q = 0; q < 3; q++) pos[o * 3 + q] = P[v * 3 + q];
-        col[o * 3] = colour.r; col[o * 3 + 1] = colour.g; col[o * 3 + 2] = colour.b;
-        for (let q = 0; q < 4; q++) { si[o * 4 + q] = this.si[v * 4 + q]; sw[o * 4 + q] = this.sw[v * 4 + q]; }
+    const colors = new Float32Array(this.pos.length);
+    this.parts.forEach((part, i) => {
+      const k = i * 3;
+      paint(part, this.pos[k], this.pos[k + 1], this.pos[k + 2]).toArray(colors, k);
+    });
+    // Carry stripes along the bend instead of re-sampling a high-frequency
+    // pattern on increasingly narrow rings around each joint.
+    for (const { vertex, flank, a, b, u, t } of this.coatBlends) {
+      for (let c = 0; c < 3; c++) {
+        const leg = colors[3 * a + c] * (1 - u) + colors[3 * b + c] * u;
+        colors[3 * vertex + c] = colors[3 * flank + c] * (1 - t) + leg * t;
       }
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
-    geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+    geo.setIndex(this.idx);
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
     geo.computeVertexNormals();
     return geo;
   }
@@ -286,7 +284,16 @@ class Shells {
 
 let material: THREE.MeshLambertMaterial | null = null;
 export function catMaterial(): THREE.MeshLambertMaterial {
-  material ??= new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+  if (material) return material;
+  material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // Soft grazing light gives the coat a velvet edge without extra shells or passes.
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float edge = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+      outgoingLight += (outgoingLight + 0.055) * vec3(0.48, 0.42, 0.38) * edge * edge;
+      #include <opaque_fragment>
+    `);
+  };
   return material;
 }
 
@@ -309,7 +316,7 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   };
   const g = new Shells(detail);
   const fine = detail > 0.4;          // close-up extras: pupils, catch-lights, whiskers, whisker pads
-  const fl = ph.long ? 1.16 : 1;      // long hair: a fuller outline everywhere
+  const fl = ph.long ? 1.31 : 1.14;      // long hair: a fuller outline everywhere
   const hw = ph.long ? 1.1 : 1;
   const tailL = 0.1 * genome.tail;
   const earH = 0.07 * genome.ear;
@@ -317,32 +324,6 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   // The hind leg comes in below the hip: the knee sits a little inboard of it and the hock and
   // foot further still, so from behind the feet stand under the hips rather than at their width.
   const HXK = HX - 0.009, HXL = HX - 0.0135;
-
-  // Torso: rump, tucked waist, deep ribcage, chest. Slightly pear-shaped in section.
-  const body = spline([
-    [-0.218, 0.238, 0.016, 0.02], [-0.196, 0.233, 0.046, 0.05], [-0.14, 0.221, 0.06, 0.066], [-0.055, 0.224, 0.054, 0.058],
-    [0.03, 0.213, 0.061, 0.072], [0.115, 0.214, 0.059, 0.075], [0.168, 0.227, 0.046, 0.06], [0.198, 0.24, 0.02, 0.028],
-  ], 40);
-  g.surface({
-    rings: body.length, sides: 20,
-    part: (i, a) => (body[i][0] > 0.125 && Math.sin(a) < -0.15 ? 'throat' : 'body'),
-    at: (i, a) => [Math.cos(a) * body[i][2] * fl * (1 - 0.12 * Math.sin(a)), body[i][1] + Math.sin(a) * body[i][3] * fl, body[i][0]],
-    skin: (p) => [B.SPINE, B.HIPS, smooth(-0.09, 0.09, p[2])],
-  });
-
-  // Neck: a short thick column from the shoulders up to the back of the skull. Rows are height, z, half-width, half-depth.
-  const neck = curve([[0.236, 0.122, 0.05, 0.06], [0.272, 0.178, 0.041, 0.047], [0.316, 0.228, 0.037, 0.039]]);
-  const nn = 9;
-  g.surface({
-    rings: nn, sides: 16, start: 'open', end: 'open',
-    part: (_, a) => (Math.sin(a) < -0.25 ? 'throat' : 'body'),
-    at: (i, a) => {
-      const u = i / (nn - 1), [y, z, rx, ry] = neck(u), q = neck(Math.min(1, u + 0.02)), q0 = neck(Math.max(0, u - 0.02));
-      const d = Math.hypot(q[0] - q0[0], q[1] - q0[1]) || 1, ny = (q[1] - q0[1]) / d, nz = -(q[0] - q0[0]) / d;
-      return [Math.cos(a) * rx * fl, y + Math.sin(a) * ry * fl * ny, z + Math.sin(a) * ry * fl * nz];
-    },
-    skin: (_, i) => { const u = i / (nn - 1); return u < 0.5 ? [B.NECK, B.SPINE, smooth(0.05, 0.5, u)] : [B.HEAD, B.NECK, smooth(0.5, 0.95, u)]; },
-  });
 
   // Head, built the way a cat's is: a near-round skull about as wide as it is long, with a small
   // muzzle set low on the front that is only a fifth or so of the head's length.
@@ -358,11 +339,57 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
     const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.304, 0.28, z);
     return [Math.cos(a) * rx * (1 + 0.13 * cheek), yc + sa * ry * (sa < 0 ? 0.93 : 1), z];
   };
-  const hn = 20;
-  g.surface({
-    rings: hn, sides: 24, skin: () => head, part: 'head',
-    start: [0, SK.y, SK.z - SK.rz], end: [0, SK.y - 0.004, SK.z + SK.rz],
-    at: (i, a) => headAt(i / (hn - 1), a),
+  // One uninterrupted skin from rump to face. Tilt each ring by giving
+  // the nape and bib different depths, leaving space under the jaw.
+  // Rows: centre z, centre y, width radius, height radius, backward tilt.
+  const trunk = spline([
+    [-0.218, 0.238, 0.016, 0.02, 0], [-0.196, 0.233, 0.046, 0.05, 0],
+    [-0.14, 0.221, 0.06, 0.066, 0], [-0.055, 0.224, 0.054, 0.058, 0],
+    [0.03, 0.213, 0.061, 0.072, 0], [0.105, 0.214, 0.059, 0.075, 0.012],
+    [0.137, 0.226, 0.052, 0.063, 0.033], [0.159, 0.253, 0.043, 0.044, 0.037],
+    [0.178, 0.279, 0.036, 0.031, 0.031], [0.195, 0.298, 0.034, 0.028, 0.026],
+    [0.21, 0.311, 0.04, 0.035, 0.018], [0.228, 0.318, SK.rx * 0.91, 0.045, 0.008],
+  ], 55);
+  const join = trunk.length;
+  const faceSteps = 12;
+  // Leave four openings in the lower flanks. Boundaries snap to the
+  // sampled grid so both levels of detail have a closed, shared seam.
+  const sockets = [1, -1].flatMap(side => [true, false].map(front => ({
+    side, front, back: 0, fore: 0, inner: 0, outer: 0,
+  })));
+  const trunkGrid = g.surface({
+    omitQuad: (r, k, rows, sides) => {
+      if (!r && !k) for (const socket of sockets) {
+        const row = (i: number) => Math.round(i * (rows - 1) / (join + faceSteps));
+        const col = (a: number) => Math.round(a * sides / (2 * Math.PI) - 0.5);
+        const right = socket.side > 0;
+        socket.back = row(socket.front ? 22 : 5);
+        socket.fore = row(socket.front ? 32 : 14);
+        socket.inner = col(right ? -1.22 : Math.PI + 1.22);
+        socket.outer = col(right ? 0.25 : Math.PI - 0.25);
+      }
+      return sockets.some(({ back, fore, outer, inner }) => {
+        const column = outer >= 0 && inner < 0 && k > sides * 0.5 ? k - sides : k;
+        return r >= back && r < fore && column >= Math.min(inner, outer) && column < Math.max(inner, outer);
+      });
+    },
+    rings: join + faceSteps + 1, sides: 28,
+    end: [0, SK.y - 0.004, SK.z + SK.rz],
+    part: (i, a) => i >= join - 5 ? 'head'
+      : i >= 29 && Math.sin(a) < -0.2 ? 'throat' : 'body',
+    at: (i, a) => {
+      if (i >= join) return headAt(0.5 + (i - join) / (2 * faceSteps), a);
+      const [z, y, rx, ry, tilt] = trunk[i];
+      const sa = Math.sin(a);
+      const fullness = 1 + (fl - 1) * (1 - smooth(30, 49, i));
+      const pear = 0.12 * (1 - smooth(28, 42, i));
+      return [Math.cos(a) * rx * fullness * (1 - pear * sa), y + sa * ry * fullness, z - tilt * sa];
+    },
+    skin: (p, i) => {
+      if (i <= 25) return [B.SPINE, B.HIPS, smooth(-0.09, 0.09, p[2])];
+      if (i <= 39) return [B.NECK, B.SPINE, smooth(26, 39, i)];
+      return [B.HEAD, B.NECK, smooth(39, 54, i)];
+    },
   });
   /** Depth of the face at (x, y): where the front of the skull surface sits, found by bisection along the skull. */
   const faceZ = (x: number, y: number): number => {
@@ -389,6 +416,18 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   });
   if (fine) {
     for (const s of [1, -1]) g.blob([s * 0.011, 0.2925, 0.3062], [0.0132, 0.0106, 0.0102], 6, 10, 'muzzle', head);
+    // Trace the philtrum and both shallow curves under the whisker pads.
+    g.quad([-0.0007, 0.3, 0.316], [0.0007, 0.3, 0.316],
+      [0.0007, 0.294, 0.316], [-0.0007, 0.294, 0.316], 'lid', head);
+    for (const side of [-1, 1]) {
+      const lip = (u: number, dy: number): P3 => [
+        side * u * 0.012, 0.294 - 0.004 * Math.sin(u * 2.7) + dy, 0.316 + u * 0.001,
+      ];
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6, b = (i + 1) / 6;
+        g.quad(lip(a, -0.0007), lip(b, -0.0007), lip(b, 0.0007), lip(a, 0.0007), 'lid', head);
+      }
+    }
     g.blob([0, 0.2818, 0.3005], [0.0108, 0.0078, 0.0102], 5, 8, 'chin', head);
   }
   g.blob([0, 0.3035, 0.3152], [0.0076, 0.0052, 0.0038], fine ? 4 : 2, 8, 'nose', head, (p) => { if (p[1] < 0.3035) p[0] *= 0.5; });
@@ -425,10 +464,10 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
       const x = eyeC[0] + T1[0] * lx + T2[0] * ly, y = eyeC[1] + T1[1] * lx + T2[1] * ly;
       return [s * (x + N[0] * h), y + N[1] * h, faceZ(x, y) + N[2] * h];
     };
-    const ea = 0.0138, ebh = 0.0108, tilt = 0.2;
+    const ea = 0.0155, ebh = 0.0137, tilt = 0.09;
     const dome = (f: number) => 0.001 + 0.0024 * (1 - Math.min(1, f) ** 2);
     const almond = (a: number, f: number, h: number): P3 => {
-      const lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.3 * Math.cos(a) ** 2);
+      const lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.08 * Math.cos(a) ** 2);
       return onFace(lx * Math.cos(tilt) - ly * Math.sin(tilt), lx * Math.sin(tilt) + ly * Math.cos(tilt), h);
     };
     // Iris out to the rim, then a dark lid band that sinks into the face. A band takes its colour from its inner ring.
@@ -439,16 +478,16 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
       at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.0022 : dome(rf[i])),
     });
     if (fine) {
-      g.surface({                                        // slit pupil
-        rings: 2, sides: 12, skin: () => eb, end: 'open', part: 'pupil', start: onFace(0, 0, dome(0) + 0.0005),
+      g.surface({                                        // dilated pupil
+        rings: 2, sides: 22, skin: () => eb, end: 'open', part: 'pupil', start: onFace(0, 0, dome(0) + 0.0005),
         at: (i, a) => {
-          const f = i ? 1 : 0.55, lx = Math.cos(a) * ea * 0.3 * f, ly = Math.sin(a) * ebh * 0.86 * f * (1 - 0.3 * Math.cos(a) ** 2);
+          const f = i ? 1 : 0.55, lx = Math.cos(a) * ea * 0.74 * f, ly = Math.sin(a) * ebh * 0.86 * f * (1 - 0.08 * Math.cos(a) ** 2);
           return onFace(lx, ly, dome(Math.hypot(lx / ea, ly / ebh)) + 0.0005);
         },
       });
       g.surface({                                        // catch-light, on the same side of both eyes
-        rings: 2, sides: 8, skin: () => eb, end: 'open', part: 'glint', start: onFace(s * 0.0038, 0.0042, 0.0042),
-        at: (i, a) => onFace(s * 0.0038 + Math.cos(a) * 0.0027 * (i ? 1 : 0.6), 0.0042 + Math.sin(a) * 0.0027 * (i ? 1 : 0.6), 0.004),
+        rings: 2, sides: 12, skin: () => eb, end: 'open', part: 'glint', start: onFace(s * 0.0038, 0.0042, 0.0042),
+        at: (i, a) => onFace(s * 0.0038 + Math.cos(a) * 0.0033 * (i ? 1 : 0.6), 0.0042 + Math.sin(a) * 0.0033 * (i ? 1 : 0.6), 0.004),
       });
       for (let j = 0; j < 4; j++) {                      // whiskers
         const y0 = 0.2905 + j * 0.0028, y1 = 0.2875 + (j - 1.5) * 0.014, w = 0.0008;
@@ -465,7 +504,7 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   // is therefore jointed at the elbow (ELBOW_Y, ELBOW_BACK: see the pivots). Hind: a broad thigh
   // sloping forward to the knee, a slimmer shin sloping back to the hock, and the long foot; the
   // rows follow that zigzag (KNEE_Y, KNEE_FWD, HOCK_Y, HOCK_BACK).
-  const leg = (s: number, front: boolean) => {
+  for (const { side: s, front, back, fore, inner, outer } of sockets) {
     const up = front ? (s > 0 ? B.FLU : B.FRU) : s > 0 ? B.BLU : B.BRU;
     const lo = up + 1;
     const kn = s > 0 ? B.BLK : B.BRK, toe = front ? (s > 0 ? B.FLP : B.FRP) : s > 0 ? B.BLP : B.BRP;
@@ -477,20 +516,68 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
       : [[0.278, 0.008, 0.02, -0.004, -0.014], [0.258, 0.019, 0.05, 0, -0.012], [0.215, 0.0245, 0.064, 0.012, -0.007], [0.175, 0.0235, 0.056, 0.03, -0.006],
         [0.145, 0.021, 0.04, 0.046, -0.008], [0.125, 0.0185, 0.028, 0.045, -0.01], [0.1, 0.0165, 0.021, 0.015, -0.012], [0.077, 0.015, 0.0175, -0.01, -0.013],
         [0.045, 0.015, 0.0165, -0.003, -0.014], [0.013, 0.0155, 0.017, -0.001, -0.014]], 24);
-    g.surface({
-      rings: prof.length, sides: 14, part: 'leg',
-      at: (i, a) => [x + s * prof[i][4] + Math.cos(a) * prof[i][1] * fl, prof[i][0], z + prof[i][3] + Math.sin(a) * prof[i][2] * fl],
-      // The top of the leg (shoulder blade, haunch) stays with the body while the leg below swings.
-      skin: (p) => (p[1] > 0.19 ? [front ? B.SPINE : B.HIPS, up, smooth(0.205, 0.265, p[1])]
-        : front ? (p[1] > 0.045 ? [up, lo, smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])])
+    // Follow the socket from the outside toward the chest, around
+    // the inside and back. The left leg traverses it in reverse.
+    let rim: number[] = [];
+    const columns = trunkGrid[0].length;
+    const at = (row: number, col: number) => trunkGrid[row][(col + columns) % columns];
+    const mid = Math.round((back + fore) / 2);
+    for (let r = mid; r < fore; r++) rim.push(at(r, outer));
+    for (let k = outer; k !== inner; k -= s) rim.push(at(fore, k));
+    for (let r = fore; r > back; r--) rim.push(at(r, inner));
+    for (let k = inner; k !== outer; k += s) rim.push(at(back, k));
+    for (let r = back; r < mid; r++) rim.push(at(r, outer));
+    if (s < 0) rim.reverse();
+
+    // Begin at the upper arm / thigh. The shoulder blade and haunch
+    // are now formed by the flank itself.
+    const lower = prof.slice(front ? 10 : 9);
+    const [ring] = g.surface({
+      rings: lower.length, sides: 16, part: 'leg', start: 'open',
+      at: (i, a) => [x + s * lower[i][4] + Math.cos(a) * lower[i][1] * fl, lower[i][0], z + lower[i][3] + Math.sin(a) * lower[i][2] * fl],
+      skin: (p) => (front ? (p[1] > 0.045 ? [up, lo, smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])])
         : p[1] > 0.105 ? [up, kn, smooth(KNEE_Y - 0.02, KNEE_Y + 0.02, p[1])]
         : p[1] > 0.045 ? [kn, lo, smooth(HOCK_Y - 0.017, HOCK_Y + 0.018, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])]),
     });
+    // Triangulate the annulus in angular order, reusing both loops.
+    const offset = s > 0 ? 0 : Math.floor(ring.length / 2);
+    const foot = (j: number) => ring[(j + offset) % ring.length];
+    // Round the outside of each muscle and distribute the swing over
+    // several rows. Sample the same coat field as the surrounding flank.
+    const boundary = rim;
+    for (const t of (fine ? [0.28, 0.55, 0.8] : [0.5])) {
+      const next = boundary.map((v, i) => {
+        const u = i * ring.length / rim.length;
+        const j = Math.floor(u);
+        const blend = (axis: number) => {
+          const a = g.pos[3 * foot(j) + axis], b = g.pos[3 * foot(j + 1) + axis];
+          return g.pos[3 * v + axis] * (1 - t) + (a + (b - a) * (u - j)) * t;
+        };
+        const fullness = Math.max(0, Math.cos(2 * Math.PI * i / rim.length));
+        const bulge = (front ? 0.009 : 0.012) * fullness * Math.sin(Math.PI * t);
+        const vertex = g.vert([blend(0) + s * bulge, blend(1), blend(2)], 'leg',
+          [up, front ? B.SPINE : B.HIPS, t]);
+        g.coatBlends.push({ vertex, flank: v, a: foot(j), b: foot(j + 1), u: u - j, t });
+        return vertex;
+      });
+      for (let i = 0; i < rim.length; i++) {
+        const j = (i + 1) % rim.length;
+        g.idx.push(rim[i], rim[j], next[j], rim[i], next[j], next[i]);
+      }
+      rim = next;
+    }
+    for (let i = 0, j = 0; i < rim.length || j < ring.length;) {
+      const a = rim[i % rim.length], b = foot(j);
+      if ((i + 1) * ring.length <= (j + 1) * rim.length) {
+        g.idx.push(a, rim[++i % rim.length], b);
+      } else {
+        g.idx.push(a, foot(++j), b);
+      }
+    }
     // The paw reaches forward from the foot of the leg, which meets its rear half; a hind paw is a
     // little longer and narrower than a front one.
     g.blob([x + s * (front ? -0.013 : -0.014), 0.0138, z + (front ? 0.008 : 0.013)], front ? [0.0172 * fl, 0.0128, 0.024 * fl] : [0.0168 * fl, 0.0132, 0.027 * fl], fine ? 5 : 2, 10, 'paw', [toe, toe, 1]);
-  };
-  leg(1, true); leg(-1, true); leg(1, false); leg(-1, false);
+  }
 
   // Tail: slim and evenly tapered with a rounded tip; long-haired cats carry a plume.
   const tr = (ph.long ? 1.9 : 1) * 0.0148;
