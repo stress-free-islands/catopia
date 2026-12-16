@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { live, simNow } from '../state/live';
 import { birthSubject, followCat, goHome, selectCat, setCamera, setPaused, setSpeed, nameOf } from '../state/session';
-import { dismissToast, getState, setState, useStore, type CameraMode, setStyle } from '../state/store';
+import { dismissToast, getState, setState, setStyle, useStore, type CameraMode } from '../state/store';
 import { SPEEDS } from '../worker/protocol';
 import { phenotype } from '../sim/genetics';
 import { Profile } from './Profile';
@@ -214,7 +214,7 @@ export function Hud() {
         <button className={`ghost small${fps60 ? ' on' : ''}`} onClick={() => setState({ fps60: !fps60 })} title="Frame rate: 30 FPS saves energy; 60 FPS is smoother">
           {fps60 ? '60' : '30'} fps
         </button>
-        <button className={`ghost look${style === 'soft' ? ' on' : ''}`} onClick={() => setStyle(style === 'soft' ? 'lowpoly' : 'soft')} title="Look: low-poly facets, or soft rounded shading">
+        <button className={`ghost look${style === 'soft' ? ' on' : ''}`} onClick={() => setStyle(style === 'soft' ? 'lowpoly' : 'soft')} title="Look: low-poly facets, or soft rounded surfaces">
           {style === 'soft' ? 'Soft' : 'Poly'}
         </button>
         <button className={`ghost icon${fullscreen ? ' on' : ''}`} onClick={toggleFullscreen} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>

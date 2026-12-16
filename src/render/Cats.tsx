@@ -14,6 +14,7 @@ import { selectCat } from '../state/session';
 import { getState, setState } from '../state/store';
 import { makeRig, poseCat, type CatRig } from './catAnim';
 import { DETAIL, buildCat, catGeometry } from './catModel';
+import { POLY_DETAIL, buildPolyCat, polyCatGeometry } from './catModelPoly';
 
 /**
  * Level of detail: the few cats nearest the camera wear the finely faceted mesh; every other cat
@@ -28,6 +29,9 @@ export interface CatPose { id: number; x: number; y: number; z: number; heading:
 export const catWorld = new Map<number, CatPose>();
 if (debug) debug.catWorld = catWorld;
 
+/** The smooth cat's head is drawn this much larger than the model's; the low-poly cat keeps its own proportions. */
+const SOFT_HEAD = 1.1;
+
 interface Entry {
   holder: THREE.Group; mesh: THREE.SkinnedMesh; rig: CatRig; pose: CatPose; pitch: number; init: boolean;
   far: THREE.BufferGeometry; near: THREE.BufferGeometry | null; dist: number;
@@ -37,11 +41,7 @@ interface Entry {
   yaw: number;   // the yaw shown, which may differ from the simulated heading
 }
 const smoothstep = (x: number) => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
-const freeEntry = (e: Entry) => {
-  e.far.dispose(); e.near?.dispose();
-  const m = e.mesh.material as THREE.Material;
-  if (m.userData.perCat) m.dispose();
-};
+const freeEntry = (e: Entry) => { e.far.dispose(); e.near?.dispose(); };
 const nearest: Entry[] = [];
 
 const v = new THREE.Vector3();
@@ -58,7 +58,7 @@ export function Cats() {
   const group = useRef<THREE.Group>(null!);
   const entries = useRef(new Map<number, Entry>());
   const version = useRef(-1);
-  const styleRef = useRef(false);
+  const styleRef = useRef(true);
   const lodClock = useRef(0);
   const { gl, camera } = useThree();
 
@@ -135,7 +135,7 @@ export function Cats() {
       for (const id of live.cats.keys()) {
         const look = live.looks.get(id);
         if (map.has(id) || !look) { if (!look) version.current = -1; continue; }
-        const built = buildCat(look.genome, look.sex, soft);
+        const built = soft ? buildCat(look.genome, look.sex) : buildPolyCat(look.genome, look.sex);
         const holder = new THREE.Group();
         holder.rotation.order = 'YXZ';
         holder.add(built.mesh);
@@ -235,7 +235,7 @@ export function Cats() {
       e.holder.scale.setScalar(scale);
       e.holder.visible = id !== hideId;
       const kitten = c.scale < 0.78 ? 1 + (0.78 - c.scale) * 0.75 : 1;
-      poseCat(e.rig, anim, mv / scale, dt, kitten);
+      poseCat(e.rig, anim, mv / scale, dt, kitten * (e.soft ? SOFT_HEAD : 1), state.hovered === id || state.selected === id);
       catWorld.set(id, p);
     }
 
@@ -255,7 +255,7 @@ export function Cats() {
         if (nearest.includes(e)) {
           if (!e.near && !built) {
             const look = live.looks.get(e.pose.id);
-            if (look) { e.near = catGeometry(look.genome, look.sex, e.soft ? DETAIL.nearSoft : DETAIL.near, e.soft); built = true; }   // at most one build per pass
+            if (look) { e.near = e.soft ? catGeometry(look.genome, look.sex, DETAIL.near) : polyCatGeometry(look.genome, look.sex, POLY_DETAIL.near); built = true; }   // at most one build per pass
           }
           if (e.near && e.mesh.geometry !== e.near) e.mesh.geometry = e.near;
         } else if (e.near) {

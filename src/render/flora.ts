@@ -1,4 +1,4 @@
-/** Procedural plants and rocks, faceted or soft. Each kind has a few variants; all are drawn instanced. */
+/** Procedural low-poly plants and rocks. Each kind has a few variants; all are drawn instanced. */
 import * as THREE from 'three';
 import type { FloraKind, Palette, PresetId } from '../sim/presets';
 import { Rng, hashString } from '../sim/rng';

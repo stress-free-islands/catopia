@@ -533,12 +533,19 @@ const NECK_SHARE = 0.45;
 const qPrev = new THREE.Quaternion(), qWorld = new THREE.Quaternion(), eul = new THREE.Euler();
 
 /** Advance a rig by dt seconds. `stride` is the distance covered this frame in model units. */
-export function poseCat(rig: CatRig, anim: number, stride: number, dt: number, headScale: number) {
+export function poseCat(rig: CatRig, anim: number, stride: number, dt: number, headScale: number, noticed = false) {
   if (anim !== rig.anim) { rig.anim = anim; rig.animTime = 0; }
   rig.time += dt;
   rig.animTime += dt;
   rig.phase += Math.min((stride / strideOf(anim)) * Math.PI * 2, dt * 26);
   target(rig);
+  // Relax into a slow blink and lean one cheek toward the viewer.
+  if (noticed && (anim === ANIM.sit || anim === ANIM.idle || anim === ANIM.loaf)) {
+    const lean = Math.sin(rig.time * 1.35);
+    add(B.HEAD, -0.14, 0, lean * 0.21);
+    add(B.T3, 0, lean * 0.34);
+    slowBlink(rig.time, 0, 6.8);
+  }
   // Poses ease into one another; once a gait is under way the legs follow it closely, or the
   // easing would drag the paws along the ground. Settling down to sit or lie is unhurried.
   const moving = anim === ANIM.walk || anim === ANIM.run || anim === ANIM.stalk;

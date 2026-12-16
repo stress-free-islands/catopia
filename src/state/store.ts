@@ -5,11 +5,11 @@ import type { CatProfile, ReturnSummary, RosterEntry, WorldConfig, WorldMeta } f
 
 export type CameraMode = 'orbit' | 'free' | 'follow' | 'eye' | 'cinematic';
 export type Screen = 'home' | 'create' | 'loading' | 'world';
-/** The look of the world: hand-cut low-poly facets, or soft rounded shading. */
+/** The look of the world: hand-cut low-poly facets, or soft rounded surfaces. */
 export type Style = 'lowpoly' | 'soft';
 const STYLE_KEY = 'catopia.style';
 const savedStyle = (): Style => {
-  try { return localStorage.getItem(STYLE_KEY) === 'soft' ? 'soft' : 'lowpoly'; } catch { return 'lowpoly'; }
+  try { return localStorage.getItem(STYLE_KEY) === 'lowpoly' ? 'lowpoly' : 'soft'; } catch { return 'soft'; }
 };
 
 /** A passing notice. With `follow` it can be clicked to go and watch that cat. */

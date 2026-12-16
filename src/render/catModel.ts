@@ -1,16 +1,6 @@
-/**
- * Procedural low-poly cat: one flat-shaded skinned mesh (a single draw call per cat) on a 19-bone
- * rig. The shape follows a real cat's build: a round head with a short muzzle on a short neck, a
- * deep chest and tucked waist, slim legs with elbow and hock, a thin tail, almond eyes. Every facet
- * is one flat colour painted from the cat's genome, so each individual is recognisable and kittens
- * visibly take after their parents.
- *
- * The cat is described once, as smooth surfaces, and thinned out to a chosen level of detail, so a
- * distant cat and a close one are the same animal with fewer or more facets.
- */
+/** Indexed skinned shells share smooth normals and inherited coat colours at both distances. */
 import * as THREE from 'three';
 import { phenotype, type Genome, type Phenotype, type Sex } from '../sim/genetics';
-import { softLight } from './soft';
 
 export const B = {
   ROOT: 0, HIPS: 1, SPINE: 2, HEAD: 3, EARL: 4, EARR: 5, EYEL: 6, EYER: 7,
@@ -42,9 +32,9 @@ export const KNEE_Y = 0.135, KNEE_FWD = 0.055, HOCK_Y = 0.077, HOCK_BACK = 0.01;
 export const SHOULDER_Z = 0.135, HIP_Z = -0.165;
 
 /** Share of the full surface description kept at each level of detail. */
-export const DETAIL = { near: 0.5, nearSoft: 0.75, far: 0.25 } as const;   // the soft look rounds the nearest cats' outlines a little further
+export const DETAIL = { near: 0.9, far: 0.33 } as const;
 
-type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose'
+type Part = 'body' | 'throat' | 'head' | 'ear' | 'earIn' | 'leg' | 'paw' | 'tail' | 'muzzle' | 'chin' | 'nose' | 'mouth'
   | 'eye' | 'lid' | 'pupil' | 'glint' | 'whisker';
 type Cols = Record<'ground' | 'mark' | 'patch' | 'patchMark' | 'pale' | 'eye' | 'nose' | 'earIn', THREE.Color>;
 type P3 = [number, number, number];
@@ -96,9 +86,11 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   const out = new THREE.Color();
   if (part === 'pupil') return out.copy(PUPIL);
   if (part === 'lid') return out.copy(PUPIL).lerp(cols.nose, 0.18);
+  if (part === 'mouth') return out.copy(cols.nose).lerp(cols.pale, 0.4).multiplyScalar(0.78);   // the lip in the crease: lighter than the nose
   if (part === 'eye') return out.copy(cols.eye);
   if (part === 'nose') return out.copy(cols.nose);
-  if (part === 'glint' || part === 'whisker') return out.copy(WHITE);
+  if (part === 'glint') return out.setRGB(3, 3, 3);
+  if (part === 'whisker') return out.copy(WHITE).lerp(cols.ground, 0.63);
   if (part === 'earIn') return out.copy(ph.allWhite || ph.white > 0.5 ? PINK : cols.earIn);
   if (ph.allWhite) return out.copy(WHITE);
   const seed = g.mark * 37.7, ax = Math.abs(x), wl = ph.white;
@@ -146,7 +138,7 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
     else if (part === 'head') {
       const brow = smooth(0.338, 0.35, y) * smooth(0.1, 0.5, Math.sin(ax * 190 + 0.35));          // the forehead "M"
       const cheek = smooth(0.036, 0.046, ax) * smooth(0.288, 0.27, z) * smooth(0.3, 0.7, Math.sin(y * 300 + z * 110 + 1.2)) * smooth(0.345, 0.335, y);
-      s = Math.max(brow, cheek);
+      s = Math.max(brow * 0.68, cheek * 0.45);
     }
   } else {
     s = part === 'tail' ? smooth(0.1, 0.5, Math.sin(z * 95 + seed))
@@ -161,136 +153,21 @@ function coat(ph: Phenotype, g: Genome, cols: Cols, part: Part, x: number, y: nu
   return out.lerp(WHITE, pale).lerp(mark, s * (1 - pale));
 }
 
-/** The fur parts the soft shader paints per pixel, in the order of the `aPart` attribute. */
-const FUR: Part[] = ['body', 'throat', 'head', 'ear', 'leg', 'paw', 'tail', 'muzzle', 'chin', 'eye', 'earIn'];   // 9 stands for every eye part
-
-/**
- * coat() again, in GLSL, for the soft look: the same markings painted per pixel from the rest
- * position, so stripes and patches stay sharp on a smooth body at any level of detail.
- */
-const COAT_GLSL = /* glsl */ `
-uniform vec3 uGround, uMark, uPatch, uPatchMark, uPale, uWhite, uEye, uLid, uEarIn;
-uniform vec4 uCoat;    // white extent (2: all white), tabby (0 solid, 1 striped, 2 spotted), point, has patches
-uniform vec3 uCoat2;   // seed of the markings, tail length, fur length (1 short-haired, longer for a long-haired cat)
-float sm(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
-float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-float vnoise(vec3 p) {
-  vec3 i = floor(p), f = p - i;
-  float s = 0.0;
-  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++) {
-    vec3 o = vec3(float(a), float(b), float(c));
-    s += hash3(i + o) * mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y) * mix(1.0 - f.z, f.z, o.z);
-  }
-  return s;
-}
-vec3 coat(int part, vec3 p) {
-  float x = p.x, y = p.y, z = p.z, ax = abs(x), wl = uCoat.x, seed = uCoat2.x, tail = uCoat2.y;
-  int tabby = int(uCoat.y + 0.5);
-  bool point = uCoat.z > 0.5, hasPatch = uCoat.w > 0.5;
-  bool body = part == 0, throat = part == 1, head = part == 2, ear = part == 3, leg = part == 4, paw = part == 5, tl = part == 6, muzzle = part == 7, chin = part == 8;
-  if (wl > 1.5) return uWhite;
-  if (wl > 0.0) {
-    bool white = false;
-    if (paw) white = true;
-    else if ((muzzle || chin) && wl > 0.2) white = true;
-    else if (leg && y < 0.03 + wl * 0.2) white = true;
-    else if (throat && wl > 0.3) white = true;
-    else if (body && wl > 0.3 && y < 0.19 + (wl - 0.3) * 0.1 && (z > 0.03 || wl > 0.5)) white = true;
-    else if (head && wl > 0.42 && z > 0.262 && (ax < 0.011 + (wl - 0.42) * 0.07 || y < 0.303)) white = true;
-    else if (wl > 0.78) {
-      bool keep = tl || ear || (head && y > 0.328) || (body && vnoise(vec3(x * 9.0 + seed, y * 9.0, z * 9.0)) > 0.62);
-      white = !keep;
-    }
-    if (white) return uWhite;
-  }
-  float k = hasPatch ? sm(0.45, 0.55, vnoise(vec3(x * 15.0 + seed, y * 15.0 + 3.3, z * 15.0 - seed))) : 0.0;
-  vec3 base = mix(uGround, uPatch, k), mark = mix(uMark, uPatchMark, k);
-  if (point) {
-    float mask = (ear || tl || paw || muzzle || chin) ? 1.0 : leg ? sm(0.17, 0.08, y) : head ? sm(0.085, 0.042, length(vec3(x, y - 0.306, z - 0.308))) : 0.0;
-    return mix(uPale, tabby > 0 ? mark : base, mask);
-  }
-  if (tabby == 0) return base;
-  float s = 0.0;
-  if (tabby == 1) {
-    float flank = sm(0.15, 0.6, sin(z * 88.0 + sin(y * 34.0 + seed) * 0.9 + seed));
-    if (body || throat) {
-      s = flank * sm(0.15, 0.2, y);
-      s = max(s, sm(0.024, 0.008, ax) * sm(0.262, 0.276, y) * sm(0.19, 0.14, z));
-    } else if (leg) {
-      float rings = sm(0.2, 0.6, sin(y * 120.0 + seed));
-      s = rings + (flank - rings) * sm(0.13, 0.17, y);
-    } else if (tl) s = sm(0.05, 0.45, sin(z * 95.0 + seed));
-    else if (head) {
-      float brow = sm(0.338, 0.35, y) * sm(0.1, 0.5, sin(ax * 190.0 + 0.35));
-      float cheek = sm(0.036, 0.046, ax) * sm(0.288, 0.27, z) * sm(0.3, 0.7, sin(y * 300.0 + z * 110.0 + 1.2)) * sm(0.345, 0.335, y);
-      s = max(brow, cheek);
-    }
-  } else {
-    s = tl ? sm(0.1, 0.5, sin(z * 95.0 + seed)) : (muzzle || chin) ? 0.0
-      : sm(0.6, 0.68, vnoise(vec3(x * 50.0 + seed, y * 50.0, z * 42.0))) * (body ? sm(0.14, 0.18, y) : 1.0);
-  }
-  if (tl) s = max(s, sm(-0.14 - 0.3 * tail, -0.17 - 0.3 * tail, z));
-  float pale = chin ? 0.6 : muzzle ? 0.45 : throat ? 0.4 : body ? 0.36 * sm(0.2, 0.15, y) : paw ? 0.15 : 0.0;
-  return mix(mix(base, uWhite, pale), mark, s * (1.0 - pale));
-}
-// Fur: hairs lie along the body toward the tail, down the legs and up the ears. Two octaves of
-// noise stretched along that flow give single hairs and tufts; they fade out once a hair is
-// smaller than a pixel. At a marking's edge the hairs of both colours mingle, so stripes and
-// patches have a hairy rather than a painted edge, and each hair is a little lighter or darker
-// than its neighbours.
-// The eye, painted from its position in the eye's frame (x, y in units of the almond's half
-// axes; z the side): the iris out to the almond rim, a vertical slit pupil, a catch-light on
-// the same side of both eyes, a dark lid band, and the head's fur beyond it. The constants
-// match the model's (EA, EB: half axes; the almond is tilted 0.2 rad).
-const float EA = 0.0138, EB = 0.0108;
-vec3 eyePaint(vec3 e, vec3 headFur) {
-  float lx = e.x * EA, ly = e.y * EB, ct = cos(0.2), st = sin(0.2);
-  float u0 = (lx * ct + ly * st) / EA, v0 = (-lx * st + ly * ct) / EB;
-  float ca = cos(atan(v0, u0));
-  float f = length(vec2(u0, v0 / (1.0 - 0.3 * ca * ca)));          // 1 at the iris rim
-  float aa = fwidth(f) * 0.7 + 0.01;
-  float pr = length(vec2(e.x / 0.3, e.y / 0.86));                   // 1 at the pupil's edge
-  float gr = length(vec2((e.x - e.z * 0.275) / 0.196, (e.y - 0.389) / 0.25));   // 1 at the catch-light's edge
-  float paa = fwidth(pr) * 0.7 + 0.02;
-  vec3 iris = uEye * mix(1.2, 0.72, smoothstep(0.25, 1.0, f));
-  vec3 c = mix(iris, vec3(0.004, 0.004, 0.005), 1.0 - smoothstep(1.0 - paa, 1.0 + paa, pr));
-  c = mix(c, uWhite, (1.0 - smoothstep(0.85, 1.15, gr)) * 0.9);
-  c = mix(c, uLid, smoothstep(1.0 - aa, 1.0 + aa, f));
-  return mix(c, headFur, smoothstep(1.1, 1.24, f));
-}
-vec3 fur(int part, vec3 p, out float strand) {
-  bool leg = part == 4 || part == 5, ear = part == 3 || part == 10;
-  float len = uCoat2.z;
-  vec3 q = (leg || ear) ? vec3(p.x, p.y * 0.045 / len, p.z) : vec3(p.x, p.y, p.z * 0.045 / len);
-  float f = 400.0;
-  float hairs = vnoise(q * f), tufts = vnoise(q * f * 0.31 + 7.1);
-  float px = fwidth(p.x + p.y + p.z) * f;
-  float vis = 1.0 - smoothstep(0.5, 2.5, px);
-  strand = mix(0.5, hairs * 0.6 + tufts * 0.4, vis);
-  if (part == 10) return uEarIn * (0.93 + 0.14 * strand);
-  vec3 across = ((leg || ear) ? vec3(0.0, 0.006, 0.0) : vec3(0.0, 0.0, 0.006)) * len;
-  vec3 jitter = (vec3(vnoise(p * 140.0), vnoise(p * 140.0 + 3.0), vnoise(p * 140.0 + 9.0)) - 0.5) * 0.006 * len * vis;
-  vec3 c = coat(part, p + jitter + across * (strand - 0.5) * 2.0);
-  return c * (0.93 + 0.14 * strand);
-}
-`;
-
-/** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`, then facets them. */
+/** Collects the cat's surfaces as shared-vertex shells, thinned to `detail`. */
 class Shells {
   pos: number[] = [];
   si: number[] = [];
   sw: number[] = [];
   parts: Part[] = [];
-  eye: number[] = [];   // per vertex: position in the eye's own frame (0 off the eyes), for the soft look's painted eyes
   idx: number[] = [];
+  coatBlends: { vertex: number; flank: number; a: number; b: number; u: number; t: number }[] = [];
   constructor(private detail: number) {}
 
-  private vert(p: P3, part: Part, s: Skin, eye: P3 = [0, 0, 0]): number {
+  vert(p: P3, part: Part, s: Skin): number {
     this.pos.push(p[0], p[1], p[2]);
     this.si.push(s[0], s[1], 0, 0);
     this.sw.push(s[2], 1 - s[2], 0, 0);
     this.parts.push(part);
-    this.eye.push(eye[0], eye[1], eye[2]);
     return this.parts.length - 1;
   }
 
@@ -304,14 +181,13 @@ class Shells {
     at: (i: number, a: number) => P3;
     part: Part | ((i: number, a: number) => Part);
     skin: (p: P3, i: number) => Skin;
+    omitQuad?: (row: number, column: number, rows: number, sides: number) => boolean;
     start?: P3 | 'flat' | 'open'; end?: P3 | 'flat' | 'open';
-    eye?: (i: number, a: number) => P3;   // the eye frame coordinate of a point (i = -1: the pole)
-    minSides?: number;
   }) {
     const v0 = this.parts.length, t0 = this.idx.length;
     const partOf = (i: number, a: number) => (typeof o.part === 'function' ? o.part(i, a) : o.part);
     const R = o.rings > 6 ? Math.max(3, Math.round(o.rings * this.detail)) : o.rings;
-    const S = Math.max(o.minSides ?? 5, Math.round(o.sides * this.detail));
+    const S = Math.max(5, Math.round(o.sides * this.detail));
     const grid: number[][] = [];
     for (let r = 0; r < R; r++) {
       const i = R === o.rings ? r : Math.round((r * (o.rings - 1)) / (R - 1));
@@ -319,11 +195,12 @@ class Shells {
       for (let k = 0; k < S; k++) {
         const a = ((k + 0.5) / S) * Math.PI * 2;
         const p = o.at(i, a);
-        ring.push(this.vert(p, partOf(i, a), o.skin(p, i), o.eye?.(i, a)));
+        ring.push(this.vert(p, partOf(i, a), o.skin(p, i)));
       }
       grid.push(ring);
     }
     for (let i = 0; i < R - 1; i++) for (let k = 0; k < S; k++) {
+      if (o.omitQuad?.(i, k, R, S)) continue;
       const a = grid[i][k], b = grid[i][(k + 1) % S], c = grid[i + 1][(k + 1) % S], d = grid[i + 1][k];
       this.idx.push(a, b, c, a, c, d);
     }
@@ -335,7 +212,7 @@ class Shells {
         p = [0, 0, 0];
         for (const q of ring) { p[0] += this.pos[q * 3] / ring.length; p[1] += this.pos[q * 3 + 1] / ring.length; p[2] += this.pos[q * 3 + 2] / ring.length; }
       }
-      const c = this.vert(p, partOf(i, 0), o.skin(p, i), o.eye?.(-1, 0));
+      const c = this.vert(p, partOf(i, 0), o.skin(p, i));
       for (let k = 0; k < ring.length; k++) {
         const a = ring[k], b = ring[(k + 1) % ring.length];
         if (flip) this.idx.push(c, b, a); else this.idx.push(c, a, b);
@@ -357,6 +234,7 @@ class Shells {
         + (ux * vy - uy * vx) * ((P[a + 2] + P[b + 2] + P[c + 2]) / 3 - cz);
     }
     if (facing < 0) for (let t = t0; t < this.idx.length; t += 3) { const s = this.idx[t + 1]; this.idx[t + 1] = this.idx[t + 2]; this.idx[t + 2] = s; }
+    return grid;
   }
 
   /** An ellipsoid with its poles on the Z axis. `warp` can reshape it. */
@@ -379,147 +257,58 @@ class Shells {
     this.idx.push(i[0], i[1], i[2], i[0], i[2], i[3]);
   }
 
-  /**
-   * The finished geometry. Low-poly: every triangle stands alone with one flat colour, painted at
-   * its centre. Soft: the same triangles with normals averaged over each shell, and the coat
-   * painted at each vertex so markings blend across the fur; the features of the face (eyes,
-   * nose, whiskers) keep one colour per facet so they stay crisp.
-   */
-  geometry(paint: (part: Part, x: number, y: number, z: number) => THREE.Color, soft = false): THREE.BufferGeometry {
-    const n = this.idx.length, P = this.pos, V = P.length / 3;
-    const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
-    let nor: Float32Array | null = null, vcol: Float32Array | null = null;
-    if (soft) {
-      // Smooth normals: each shell's facet normals summed at its shared vertices.
-      const acc = new Float32Array(V * 3);
-      for (let t = 0; t < n; t += 3) {
-        const a = this.idx[t] * 3, b = this.idx[t + 1] * 3, c = this.idx[t + 2] * 3;
-        const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
-        const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        for (const k of [a, b, c]) { acc[k] += nx; acc[k + 1] += ny; acc[k + 2] += nz; }
+
+  geometry(paint: (part: Part, x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
+    const colors = new Float32Array(this.pos.length);
+    this.parts.forEach((part, i) => {
+      const k = i * 3;
+      const x = this.pos[k], y = this.pos[k + 1], z = this.pos[k + 2];
+      const color = paint(part, x, y, z);
+      if (part === 'head' && z > 0.28 && y < 0.314) {
+        const pad = smooth(0.28, 0.31, z) * smooth(0.314, 0.296, y);
+        color.lerp(paint('muzzle', x, y, z), pad);
       }
-      for (let k = 0; k < acc.length; k += 3) {
-        const l = Math.hypot(acc[k], acc[k + 1], acc[k + 2]) || 1;
-        acc[k] /= l; acc[k + 1] /= l; acc[k + 2] /= l;
-      }
-      nor = new Float32Array(n * 3);
-      vcol = new Float32Array(V * 3);
-      for (let v = 0; v < V; v++) {
-        if (!SOFT_PARTS.has(this.parts[v])) continue;
-        const c = paint(this.parts[v], P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
-        vcol[v * 3] = c.r; vcol[v * 3 + 1] = c.g; vcol[v * 3 + 2] = c.b;
-      }
-      for (let t = 0; t < n; t++) { const v = this.idx[t] * 3; nor[t * 3] = acc[v]; nor[t * 3 + 1] = acc[v + 1]; nor[t * 3 + 2] = acc[v + 2]; }
-    }
-    for (let t = 0; t < n; t += 3) {
-      const a = this.idx[t], b = this.idx[t + 1], c = this.idx[t + 2];
-      const perVertex = vcol && SOFT_PARTS.has(this.parts[a]);
-      const colour = perVertex ? null : paint(this.parts[a], (P[a * 3] + P[b * 3] + P[c * 3]) / 3, (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3);
-      for (let j = 0; j < 3; j++) {
-        const v = this.idx[t + j], o = t + j;
-        for (let q = 0; q < 3; q++) pos[o * 3 + q] = P[v * 3 + q];
-        if (colour) { col[o * 3] = colour.r; col[o * 3 + 1] = colour.g; col[o * 3 + 2] = colour.b; }
-        else for (let q = 0; q < 3; q++) col[o * 3 + q] = vcol![v * 3 + q];
-        for (let q = 0; q < 4; q++) { si[o * 4 + q] = this.si[v * 4 + q]; sw[o * 4 + q] = this.sw[v * 4 + q]; }
+      color.toArray(colors, k);
+    });
+    // Carry stripes along the bend instead of re-sampling a high-frequency
+    // pattern on increasingly narrow rings around each joint.
+    for (const { vertex, flank, a, b, u, t } of this.coatBlends) {
+      for (let c = 0; c < 3; c++) {
+        const leg = colors[3 * a + c] * (1 - u) + colors[3 * b + c] * u;
+        colors[3 * vertex + c] = colors[3 * flank + c] * (1 - t) + leg * t;
       }
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
-    geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
-    if (nor) {
-      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-      // Which fur part a triangle belongs to (9: the eyes; -1: a feature, keeps its vertex colour).
-      // Where two parts share one surface (throat on the body, chin and head on the muzzle, the
-      // inner ear), a triangle carries both and each corner says which it is, so the shader blends
-      // them across the triangle instead of switching at its edge.
-      const partA = new Float32Array(n), partB = new Float32Array(n), mix = new Float32Array(n), eye = new Float32Array(n * 3);
-      const code = (pt: Part) => (EYE_PARTS.has(pt) ? 9 : FUR.indexOf(pt));
-      for (let t = 0; t < n; t += 3) {
-        const a = code(this.parts[this.idx[t]]);
-        let b = a;
-        for (let j = 1; j < 3; j++) { const c = code(this.parts[this.idx[t + j]]); if (c !== a) { b = c; break; } }
-        for (let j = 0; j < 3; j++) {
-          const v = this.idx[t + j];
-          partA[t + j] = a; partB[t + j] = b; mix[t + j] = b !== a && code(this.parts[v]) === b ? 1 : 0;
-          eye[(t + j) * 3] = this.eye[v * 3]; eye[(t + j) * 3 + 1] = this.eye[v * 3 + 1]; eye[(t + j) * 3 + 2] = this.eye[v * 3 + 2];
-        }
-      }
-      geo.setAttribute('aPartA', new THREE.BufferAttribute(partA, 1));
-      geo.setAttribute('aPartB', new THREE.BufferAttribute(partB, 1));
-      geo.setAttribute('aMix', new THREE.BufferAttribute(mix, 1));
-      geo.setAttribute('aEye', new THREE.BufferAttribute(eye, 3));
-    } else geo.computeVertexNormals();
+    geo.setIndex(this.idx);
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    geo.computeVertexNormals();
     return geo;
   }
 }
 
-const EYE_PARTS = new Set<Part>(['eye', 'lid', 'pupil', 'glint']);
-/** The parts whose colour is painted per vertex in the soft look: the fur. */
-const SOFT_PARTS = new Set<Part>(['body', 'throat', 'head', 'ear', 'earIn', 'leg', 'paw', 'tail', 'muzzle', 'chin']);
-
-let polyMaterial: THREE.MeshLambertMaterial | null = null;
-/** Per-cat coat parameters for the soft shader. */
-export interface CoatParams { ph: Phenotype; genome: Genome; cols: Cols }
-
-/**
- * Low-poly: one flat-shaded material shared by every cat. Soft: a material per cat (they all
- * share one compiled program) carrying that cat's coat as uniforms, painted per pixel.
- */
-export function catMaterial(coat?: CoatParams): THREE.MeshLambertMaterial {
-  if (!coat) {
-    polyMaterial ??= new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
-    return polyMaterial;
-  }
-  const { ph, genome, cols } = coat;
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, alphaToCoverage: true });
-  m.userData.perCat = true;
-  m.customProgramCacheKey = () => 'cat-soft';
-  m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, {
-      uGround: { value: cols.ground }, uMark: { value: cols.mark }, uPatch: { value: cols.patch }, uPatchMark: { value: cols.patchMark },
-      uPale: { value: cols.pale }, uWhite: { value: WHITE }, uEye: { value: cols.eye }, uLid: { value: PUPIL.clone().lerp(cols.nose, 0.18) },
-      uEarIn: { value: ph.allWhite || ph.white > 0.5 ? PINK : cols.earIn },
-      uCoat: { value: new THREE.Vector4(ph.allWhite ? 2 : ph.white, ph.tabby, ph.point ? 1 : 0, ph.patch >= 0 ? 1 : 0) },
-      uCoat2: { value: new THREE.Vector3(genome.mark * 37.7, genome.tail, ph.long ? 1.6 : 1) },
-    });
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aPartA;\nattribute float aPartB;\nattribute float aMix;\nattribute vec3 aEye;\nvarying vec3 vRest;\nvarying vec3 vEye;\nvarying float vMix;\nflat varying vec2 vParts;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vRest = position;\n  vEye = aEye;\n  vMix = aMix;\n  vParts = vec2(aPartA, aPartB);');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRest;\nvarying vec3 vEye;\nvarying float vMix;\nflat varying vec2 vParts;' + COAT_GLSL)
-      .replace('#include <color_fragment>', `
-  float furRim = 0.0, furStrand = 0.5;
-  int partA = int(vParts.x + 0.5), partB = int(vParts.y + 0.5);
-  if (vParts.x > 8.5 && vParts.x < 9.5) {
-    float hs; vec3 headFur = fur(2, vRest, hs);
-    diffuseColor.rgb *= eyePaint(vEye, headFur);
-  } else if (vParts.x >= 0.0) {
-    vec3 c = fur(partA, vRest, furStrand);
-    if (partB != partA) { float sb; c = mix(c, fur(partB, vRest, sb), smoothstep(0.0, 1.0, vMix)); }
-    diffuseColor.rgb *= c;
-    // Fuzz: toward the silhouette the coat catches light like backlit fur, and the outline itself
-    // frays into single hairs (alpha to coverage, so the edge is softened by the multisampling).
-    float ndv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
-    furRim = pow(1.0 - ndv, 3.0);
-    float edge = smoothstep(0.84 - 0.14 * uCoat2.z, 1.0, 1.0 - ndv);
-    diffuseColor.a = 1.0 - edge * smoothstep(0.36, 0.6, furStrand + edge * 0.25);
-  } else diffuseColor.rgb *= vColor.rgb;`)
-      .replace('#include <opaque_fragment>', `
-  outgoingLight += outgoingLight * furRim * (0.6 + 1.0 * furStrand);
-  #include <opaque_fragment>`);
-    softLight(shader);
+let material: THREE.MeshLambertMaterial | null = null;
+export function catMaterial(): THREE.MeshLambertMaterial {
+  if (material) return material;
+  material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // Soft grazing light gives the coat a velvet edge without extra shells or passes.
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float edge = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+      outgoingLight += (outgoingLight + 0.055) * vec3(0.48, 0.42, 0.38) * edge * edge;
+      #include <opaque_fragment>
+    `);
   };
-  return m;
+  return material;
 }
 
 /**
  * The cat's mesh at one level of detail, and the rest position of each bone. The bones do not
  * depend on the level of detail, so geometries of the same cat are interchangeable on one rig.
  */
-function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geometry: THREE.BufferGeometry; pivots: P3[]; coat: CoatParams } {
+function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.BufferGeometry; pivots: P3[] } {
   const ph = phenotype(genome, sex);
   // Lift the darkest coats a little (in linear light) so black cats keep their facets in shade.
   const c = (h: number) => {
@@ -534,7 +323,7 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
   };
   const g = new Shells(detail);
   const fine = detail > 0.4;          // close-up extras: pupils, catch-lights, whiskers, whisker pads
-  const fl = ph.long ? 1.16 : 1;      // long hair: a fuller outline everywhere
+  const fl = ph.long ? 1.31 : 1.14;      // long hair: a fuller outline everywhere
   const hw = ph.long ? 1.1 : 1;
   const tailL = 0.1 * genome.tail;
   const earH = 0.07 * genome.ear;
@@ -542,32 +331,6 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
   // The hind leg comes in below the hip: the knee sits a little inboard of it and the hock and
   // foot further still, so from behind the feet stand under the hips rather than at their width.
   const HXK = HX - 0.009, HXL = HX - 0.0135;
-
-  // Torso: rump, tucked waist, deep ribcage, chest. Slightly pear-shaped in section.
-  const body = spline([
-    [-0.218, 0.238, 0.016, 0.02], [-0.196, 0.233, 0.046, 0.05], [-0.14, 0.221, 0.06, 0.066], [-0.055, 0.224, 0.054, 0.058],
-    [0.03, 0.213, 0.061, 0.072], [0.115, 0.214, 0.059, 0.075], [0.168, 0.227, 0.046, 0.06], [0.198, 0.24, 0.02, 0.028],
-  ], 40);
-  g.surface({
-    rings: body.length, sides: 20,
-    part: (i, a) => (body[i][0] > 0.125 && Math.sin(a) < -0.15 ? 'throat' : 'body'),
-    at: (i, a) => [Math.cos(a) * body[i][2] * fl * (1 - 0.12 * Math.sin(a)), body[i][1] + Math.sin(a) * body[i][3] * fl, body[i][0]],
-    skin: (p) => [B.SPINE, B.HIPS, smooth(-0.09, 0.09, p[2])],
-  });
-
-  // Neck: a short thick column from the shoulders up to the back of the skull. Rows are height, z, half-width, half-depth.
-  const neck = curve([[0.236, 0.122, 0.05, 0.06], [0.272, 0.178, 0.041, 0.047], [0.316, 0.228, 0.037, 0.039]]);
-  const nn = 9;
-  g.surface({
-    rings: nn, sides: 16, start: 'open', end: 'open',
-    part: (_, a) => (Math.sin(a) < -0.25 ? 'throat' : 'body'),
-    at: (i, a) => {
-      const u = i / (nn - 1), [y, z, rx, ry] = neck(u), q = neck(Math.min(1, u + 0.02)), q0 = neck(Math.max(0, u - 0.02));
-      const d = Math.hypot(q[0] - q0[0], q[1] - q0[1]) || 1, ny = (q[1] - q0[1]) / d, nz = -(q[0] - q0[0]) / d;
-      return [Math.cos(a) * rx * fl, y + Math.sin(a) * ry * fl * ny, z + Math.sin(a) * ry * fl * nz];
-    },
-    skin: (_, i) => { const u = i / (nn - 1); return u < 0.5 ? [B.NECK, B.SPINE, smooth(0.05, 0.5, u)] : [B.HEAD, B.NECK, smooth(0.5, 0.95, u)]; },
-  });
 
   // Head, built the way a cat's is: a near-round skull about as wide as it is long, with a small
   // muzzle set low on the front that is only a fifth or so of the head's length.
@@ -580,14 +343,78 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
   };
   const headAt = (u: number, a: number): P3 => {
     const [z, yc, rx, ry] = skull(u), sa = Math.sin(a);
-    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.304, 0.28, z);
-    return [Math.cos(a) * rx * (1 + 0.13 * cheek), yc + sa * ry * (sa < 0 ? 0.93 : 1), z];
+    // The cheeks start at the widest ring of the skull and are fullest under the eyes; starting
+    // behind it they stepped out from the neck's last ring.
+    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.247, 0.272, z) * smooth(0.3, 0.278, z);
+    // The jaw fills out toward the front so the skull's underside meets the bottom of the
+    // muzzle shell at its rear ring instead of stepping up above it.
+    const jaw = 0.93 + 0.17 * smooth(0.255, 0.283, z);
+    const x = Math.cos(a) * rx * (1 + 0.13 * cheek), y = yc + sa * ry * (sa < 0 ? jaw : 1);
+    // The bridge of the nose: the front of the skull is pushed forward along the midline between
+    // the eyes, so the face is a convex cap from brow to muzzle instead of a flat front between
+    // cheek bulges that the eyes sat in like two dishes.
+    const bridge = 0.0045 * Math.max(0, 1 - (x / 0.021) ** 2) * smooth(0.345, 0.318, y) * smooth(0.292, 0.306, y) * smooth(0.27, 0.293, z);
+    return [x, y, z + bridge];
   };
-  const hn = 20;
-  g.surface({
-    rings: hn, sides: 24, skin: () => head, part: 'head',
-    start: [0, SK.y, SK.z - SK.rz], end: [0, SK.y - 0.004, SK.z + SK.rz],
-    at: (i, a) => headAt(i / (hn - 1), a),
+  // One uninterrupted skin from rump to face. Tilt each ring by giving
+  // the nape and bib different depths, leaving space under the jaw.
+  // Rows: centre z, centre y, width radius, height radius, backward tilt.
+  const trunk = spline([
+    [-0.218, 0.238, 0.016, 0.02, 0], [-0.196, 0.233, 0.046, 0.05, 0],
+    [-0.14, 0.221, 0.06, 0.066, 0], [-0.055, 0.224, 0.054, 0.058, 0],
+    [0.03, 0.213, 0.061, 0.072, 0], [0.105, 0.214, 0.059, 0.075, 0.012],
+    [0.137, 0.226, 0.052, 0.063, 0.033], [0.159, 0.253, 0.044, 0.044, 0.037],
+    // The neck widens toward the skull over its whole upper half, and its underside deepens a
+    // little, so the head grows out of it. Narrowest right behind the skull, it left the back
+    // of the cheeks and jaw overhanging like the rim of a bowl on a stem.
+    [0.178, 0.2775, 0.039, 0.0335, 0.031], [0.195, 0.296, 0.041, 0.032, 0.026],
+    [0.21, 0.309, 0.048, 0.039, 0.018], [0.228, 0.318, SK.rx * 0.91, 0.045, 0.008],
+  ], 55);
+  const join = trunk.length;
+  const faceSteps = 12;
+  // Leave four openings in the lower flanks. Boundaries snap to the
+  // sampled grid so both levels of detail have a closed, shared seam.
+  const sockets = [1, -1].flatMap(side => [true, false].map(front => ({
+    side, front, back: 0, fore: 0, inner: 0, outer: 0,
+  })));
+  const trunkGrid = g.surface({
+    omitQuad: (r, k, rows, sides) => {
+      if (!r && !k) for (const socket of sockets) {
+        const row = (i: number) => Math.round(i * (rows - 1) / (join + faceSteps));
+        const col = (a: number) => Math.round(a * sides / (2 * Math.PI) - 0.5);
+        const right = socket.side > 0;
+        socket.back = row(socket.front ? 22 : 5);
+        socket.fore = row(socket.front ? 32 : 14);
+        socket.inner = col(right ? -1.22 : Math.PI + 1.22);
+        socket.outer = col(right ? 0.25 : Math.PI - 0.25);
+      }
+      return sockets.some(({ back, fore, outer, inner }) => {
+        const column = outer >= 0 && inner < 0 && k > sides * 0.5 ? k - sides : k;
+        return r >= back && r < fore && column >= Math.min(inner, outer) && column < Math.max(inner, outer);
+      });
+    },
+    rings: join + faceSteps + 1, sides: 28,
+    end: [0, SK.y - 0.004, SK.z + SK.rz],
+    part: (i, a) => i >= join - 5 ? 'head'
+      : i >= 29 && Math.sin(a) < -0.2 ? 'throat' : 'body',
+    at: (i, a) => {
+      if (i >= join) return headAt(0.5 + (i - join) / (2 * faceSteps), a);
+      const [z, y, rx0, ry0, tilt] = trunk[i];
+      // Behind the hips the rings follow the back half of an ellipsoid (centre z -0.14, half-length
+      // 0.0806), so the rump closes in a round cap at the tail root rather than a straight cone
+      // that read as a dish around the tail.
+      const cap = z < -0.14 ? Math.sqrt(Math.max(0, 1 - ((z + 0.14) / 0.0806) ** 2)) : 1;
+      const rx = cap < 1 ? 0.06 * cap : rx0, ry = cap < 1 ? 0.066 * cap : ry0;
+      const sa = Math.sin(a);
+      const fullness = 1 + (fl - 1) * (1 - smooth(30, 49, i));
+      const pear = 0.12 * (1 - smooth(28, 42, i));
+      return [Math.cos(a) * rx * fullness * (1 - pear * sa), y + sa * ry * fullness, z - tilt * sa];
+    },
+    skin: (p, i) => {
+      if (i <= 25) return [B.SPINE, B.HIPS, smooth(-0.09, 0.09, p[2])];
+      if (i <= 39) return [B.NECK, B.SPINE, smooth(26, 39, i)];
+      return [B.HEAD, B.NECK, smooth(39, 54, i)];
+    },
   });
   /** Depth of the face at (x, y): where the front of the skull surface sits, found by bisection along the skull. */
   const faceZ = (x: number, y: number): number => {
@@ -606,17 +433,49 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
   // forehead as the bridge of the nose, then whisker pads, a chin and a small triangular nose.
   // A cat's nose sits only a little ahead of its eyes, and the front of the muzzle is broad and
   // rounded rather than pointed.
-  const snout = spline([[0.28, 0.299, 0.029, 0.024], [0.296, 0.2985, 0.026, 0.0205], [0.306, 0.298, 0.0215, 0.016], [0.3125, 0.2975, 0.0165, 0.0115]], 7);
+  // Up close the muzzle shell ends behind the whisker pads and chin, which form the front; far
+  // off it runs to the tip on its own.
+  const snout = spline([[0.28, 0.299, 0.029, 0.024], [0.294, 0.2985, 0.0265, 0.021], [0.303, 0.298, 0.023, 0.018], [0.309, 0.2975, 0.018, 0.014]], 7);
   g.surface({
-    rings: snout.length, sides: 14, skin: () => head, start: 'open', end: [0, 0.2975, 0.3158],
+    rings: snout.length, sides: 14, skin: () => head, start: 'open', end: [0, 0.2975, fine ? 0.3118 : 0.3158],
     part: (_, a) => (Math.sin(a) > 0.3 ? 'head' : Math.sin(a) < -0.5 ? 'chin' : 'muzzle'),
     at: (i, a) => [Math.cos(a) * snout[i][2], snout[i][1] + Math.sin(a) * snout[i][3], snout[i][0]],
   });
   if (fine) {
-    for (const s of [1, -1]) g.blob([s * 0.011, 0.2925, 0.3062], [0.0132, 0.0106, 0.0102], 6, 10, 'muzzle', head);
-    g.blob([0, 0.2818, 0.3005], [0.0108, 0.0078, 0.0102], 5, 8, 'chin', head);
+    // The two whisker pads and the chin pad press together as on a real cat: the mouth is the
+    // crease where they meet, with the philtrum the valley between the pads, so no line is drawn.
+    const padC: P3 = [0.0105, 0.2925, 0.3055], padR: P3 = [0.0128, 0.0104, 0.01];
+    const chinC: P3 = [0, 0.2855, 0.304], chinR: P3 = [0.01, 0.0084, 0.0092];   // as tall as it is deep: round from the side
+    for (const s of [1, -1]) g.blob([s * padC[0], padC[1], padC[2]], padR, 6, 10, 'muzzle', head);
+    g.blob(chinC, chinR, 5, 8, 'chin', head);
+    // The lip is a fine light line laid in the crease where each pad meets the chin, found by
+    // bisection on the two ellipsoids, and the philtrum the valley between the pads up to the nose.
+    const frontOf = (c: P3, r: P3, x: number, y: number) => {
+      const q = 1 - ((Math.abs(x) - c[0]) / r[0]) ** 2 - ((y - c[1]) / r[1]) ** 2;
+      return q < 0 ? -1 : c[2] + r[2] * Math.sqrt(q);
+    };
+    const crease = (x: number): P3 => {
+      let lo = chinC[1], hi = padC[1];
+      for (let i = 0; i < 24; i++) {
+        const y = (lo + hi) / 2;
+        if (frontOf(padC, padR, x, y) > frontOf(chinC, chinR, x, y)) hi = y; else lo = y;
+      }
+      return [x, lo, Math.max(frontOf(padC, padR, x, lo), frontOf(chinC, chinR, x, lo)) + 0.0003];
+    };
+    const w = 0.00045;
+    for (const side of [1, -1]) {
+      const pts = Array.from({ length: 7 }, (_, i) => crease(side * i * 0.0015));
+      for (let i = 0; i < 6; i++) g.quad([pts[i][0], pts[i][1] - w, pts[i][2]], [pts[i + 1][0], pts[i + 1][1] - w, pts[i + 1][2]],
+        [pts[i + 1][0], pts[i + 1][1] + w, pts[i + 1][2]], [pts[i][0], pts[i][1] + w, pts[i][2]], 'mouth', head);
+    }
+    const top = crease(0)[1];
+    const valley = (y: number): P3 => [0, y, frontOf(padC, padR, 0, y) + 0.0003];
+    for (let i = 0; i < 4; i++) {
+      const a = valley(top + (0.2983 - top) * i / 4), b = valley(top + (0.2983 - top) * (i + 1) / 4);
+      g.quad([-w, a[1], a[2]], [w, a[1], a[2]], [w, b[1], b[2]], [-w, b[1], b[2]], 'mouth', head);
+    }
   }
-  g.blob([0, 0.3035, 0.3152], [0.0076, 0.0052, 0.0038], fine ? 4 : 2, 8, 'nose', head, (p) => { if (p[1] < 0.3035) p[0] *= 0.5; });
+  g.blob([0, 0.3035, fine ? 0.3118 : 0.3152], [0.0076, 0.0052, 0.0038], fine ? 4 : 2, 8, 'nose', head, (p) => { if (p[1] < 0.3035) p[0] *= 0.5; });
 
   const eyeC: P3 = [0.0262, 0.3232, 0];
   eyeC[2] = faceZ(eyeC[0], eyeC[1]);
@@ -650,41 +509,31 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
       const x = eyeC[0] + T1[0] * lx + T2[0] * ly, y = eyeC[1] + T1[1] * lx + T2[1] * ly;
       return [s * (x + N[0] * h), y + N[1] * h, faceZ(x, y) + N[2] * h];
     };
-    const ea = 0.0138, ebh = 0.0108, tilt = 0.2;
+    const ea = 0.0155, ebh = 0.0137, tilt = 0.09;
     const dome = (f: number) => 0.001 + 0.0024 * (1 - Math.min(1, f) ** 2);
     const almond = (a: number, f: number, h: number): P3 => {
-      const lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.3 * Math.cos(a) ** 2);
+      const lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.08 * Math.cos(a) ** 2);
       return onFace(lx * Math.cos(tilt) - ly * Math.sin(tilt), lx * Math.sin(tilt) + ly * Math.cos(tilt), h);
     };
-    // Iris out to the rim, then a dark lid band that sinks into the face. A band takes its colour from its inner ring.
+    // Iris out to the rim, then a dark lid band that tucks just under the face, so the eye is a dome on it rather than in a hollow. A band takes its colour from its inner ring.
     const rf = fine ? [0.55, 1, 1, 1.3] : [1, 1, 1.3], rp: Part[] = fine ? ['eye', 'eye', 'lid', 'lid'] : ['eye', 'lid', 'lid'];
-    // The soft look paints the eye per pixel from its position in the eye's frame (EYE_GLSL), so
-    // the surface only has to be a smooth dome, kept round whatever the level of detail.
-    const eyeAt = (i: number, a: number): P3 => {
-      if (i < 0) return [0, 0, s];
-      const f = rf[i], lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.3 * Math.cos(a) ** 2);
-      return [(lx * Math.cos(tilt) - ly * Math.sin(tilt)) / ea, (lx * Math.sin(tilt) + ly * Math.cos(tilt)) / ebh, s];
-    };
     g.surface({
       rings: rf.length, sides: 18, skin: () => eb, end: 'open', start: onFace(0, 0, dome(0)),
       part: (i) => rp[i],
-      at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.0022 : dome(rf[i])),
-      eye: soft ? eyeAt : undefined, minSides: soft ? 14 : undefined,
+      at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.001 : dome(rf[i])),
     });
-    if (fine && !soft) {
-      g.surface({                                        // slit pupil
-        rings: 2, sides: 12, skin: () => eb, end: 'open', part: 'pupil', start: onFace(0, 0, dome(0) + 0.0005),
+    if (fine) {
+      g.surface({                                        // dilated pupil
+        rings: 2, sides: 22, skin: () => eb, end: 'open', part: 'pupil', start: onFace(0, 0, dome(0) + 0.0005),
         at: (i, a) => {
-          const f = i ? 1 : 0.55, lx = Math.cos(a) * ea * 0.3 * f, ly = Math.sin(a) * ebh * 0.86 * f * (1 - 0.3 * Math.cos(a) ** 2);
+          const f = i ? 1 : 0.55, lx = Math.cos(a) * ea * 0.74 * f, ly = Math.sin(a) * ebh * 0.86 * f * (1 - 0.08 * Math.cos(a) ** 2);
           return onFace(lx, ly, dome(Math.hypot(lx / ea, ly / ebh)) + 0.0005);
         },
       });
       g.surface({                                        // catch-light, on the same side of both eyes
-        rings: 2, sides: 8, skin: () => eb, end: 'open', part: 'glint', start: onFace(s * 0.0038, 0.0042, 0.0042),
-        at: (i, a) => onFace(s * 0.0038 + Math.cos(a) * 0.0027 * (i ? 1 : 0.6), 0.0042 + Math.sin(a) * 0.0027 * (i ? 1 : 0.6), 0.004),
+        rings: 2, sides: 12, skin: () => eb, end: 'open', part: 'glint', start: onFace(s * 0.0038, 0.0042, 0.0042),
+        at: (i, a) => onFace(s * 0.0038 + Math.cos(a) * 0.0033 * (i ? 1 : 0.6), 0.0042 + Math.sin(a) * 0.0033 * (i ? 1 : 0.6), 0.004),
       });
-    }
-    if (fine) {
       for (let j = 0; j < 4; j++) {                      // whiskers
         const y0 = 0.2905 + j * 0.0028, y1 = 0.2875 + (j - 1.5) * 0.014, w = 0.0008;
         g.quad([s * 0.018, y0 - w, 0.3128], [s * 0.079, y1 - w * 0.3, 0.295], [s * 0.079, y1 + w * 0.3, 0.295], [s * 0.018, y0 + w, 0.3128], 'whisker', head);
@@ -700,7 +549,7 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
   // is therefore jointed at the elbow (ELBOW_Y, ELBOW_BACK: see the pivots). Hind: a broad thigh
   // sloping forward to the knee, a slimmer shin sloping back to the hock, and the long foot; the
   // rows follow that zigzag (KNEE_Y, KNEE_FWD, HOCK_Y, HOCK_BACK).
-  const leg = (s: number, front: boolean) => {
+  for (const { side: s, front, back, fore, inner, outer } of sockets) {
     const up = front ? (s > 0 ? B.FLU : B.FRU) : s > 0 ? B.BLU : B.BRU;
     const lo = up + 1;
     const kn = s > 0 ? B.BLK : B.BRK, toe = front ? (s > 0 ? B.FLP : B.FRP) : s > 0 ? B.BLP : B.BRP;
@@ -712,20 +561,78 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
       : [[0.278, 0.008, 0.02, -0.004, -0.014], [0.258, 0.019, 0.05, 0, -0.012], [0.215, 0.0245, 0.064, 0.012, -0.007], [0.175, 0.0235, 0.056, 0.03, -0.006],
         [0.145, 0.021, 0.04, 0.046, -0.008], [0.125, 0.0185, 0.028, 0.045, -0.01], [0.1, 0.0165, 0.021, 0.015, -0.012], [0.077, 0.015, 0.0175, -0.01, -0.013],
         [0.045, 0.015, 0.0165, -0.003, -0.014], [0.013, 0.0155, 0.017, -0.001, -0.014]], 24);
-    g.surface({
-      rings: prof.length, sides: 14, part: 'leg',
-      at: (i, a) => [x + s * prof[i][4] + Math.cos(a) * prof[i][1] * fl, prof[i][0], z + prof[i][3] + Math.sin(a) * prof[i][2] * fl],
-      // The top of the leg (shoulder blade, haunch) stays with the body while the leg below swings.
-      skin: (p) => (p[1] > 0.19 ? [front ? B.SPINE : B.HIPS, up, smooth(0.205, 0.265, p[1])]
-        : front ? (p[1] > 0.045 ? [up, lo, smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])])
+    // Follow the socket from the outside toward the chest, around
+    // the inside and back. The left leg traverses it in reverse.
+    let rim: number[] = [];
+    const columns = trunkGrid[0].length;
+    const at = (row: number, col: number) => trunkGrid[row][(col + columns) % columns];
+    const mid = Math.round((back + fore) / 2);
+    for (let r = mid; r < fore; r++) rim.push(at(r, outer));
+    for (let k = outer; k !== inner; k -= s) rim.push(at(fore, k));
+    for (let r = fore; r > back; r--) rim.push(at(r, inner));
+    for (let k = inner; k !== outer; k += s) rim.push(at(back, k));
+    for (let r = back; r < mid; r++) rim.push(at(r, outer));
+    if (s < 0) rim.reverse();
+
+    // Begin at the upper arm / thigh. The shoulder blade and haunch
+    // are now formed by the flank itself.
+    // Join below the brisket so the inner arm cannot fold back up
+    // through the belly when the spine pitches into a seated pose.
+    const lower = prof.slice(front ? 15 : 9);
+    const [ring] = g.surface({
+      rings: lower.length, sides: 16, part: 'leg', start: 'open',
+      at: (i, a) => [x + s * lower[i][4] + Math.cos(a) * lower[i][1] * fl, lower[i][0], z + lower[i][3] + Math.sin(a) * lower[i][2] * fl],
+      skin: (p) => (front ? (p[1] > 0.045 ? [up, lo, smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])])
         : p[1] > 0.105 ? [up, kn, smooth(KNEE_Y - 0.02, KNEE_Y + 0.02, p[1])]
         : p[1] > 0.045 ? [kn, lo, smooth(HOCK_Y - 0.017, HOCK_Y + 0.018, p[1])] : [lo, toe, smooth(0.014, 0.04, p[1])]),
     });
+    // Triangulate the annulus in angular order, reusing both loops.
+    const offset = s > 0 ? 0 : Math.floor(ring.length / 2);
+    const foot = (j: number) => ring[(j + offset) % ring.length];
+    // Round the outside of each muscle and distribute the swing over
+    // several rows. Sample the same coat field as the surrounding flank.
+    const boundary = rim;
+    for (const t of (fine ? [0.28, 0.55, 0.8] : [0.5])) {
+      const next = boundary.map((v, i) => {
+        const u = i * ring.length / rim.length;
+        const j = Math.floor(u);
+        const blend = (axis: number) => {
+          const a = g.pos[3 * foot(j) + axis], b = g.pos[3 * foot(j + 1) + axis];
+          return g.pos[3 * v + axis] * (1 - t) + (a + (b - a) * (u - j)) * t;
+        };
+        const fullness = Math.max(0, Math.cos(2 * Math.PI * i / rim.length));
+        const bulge = (front ? 0.006 : 0.012) * fullness * Math.sin(Math.PI * t);
+        const vertex = g.vert([blend(0) + s * bulge, blend(1), blend(2)], 'leg',
+          [up, front ? B.SPINE : B.HIPS, t]);
+        if (front) {
+          // Match the forearm rotation at the elbow rather than jumping
+          // from an upper-arm-only influence to a flexed forearm.
+          const elbow = smooth(ELBOW_Y - 0.022, ELBOW_Y + 0.025, lower[0][0]);
+          g.si[4 * vertex + 2] = lo;
+          g.sw[4 * vertex] = t * elbow;
+          g.sw[4 * vertex + 2] = t * (1 - elbow);
+        }
+        g.coatBlends.push({ vertex, flank: v, a: foot(j), b: foot(j + 1), u: u - j, t });
+        return vertex;
+      });
+      for (let i = 0; i < rim.length; i++) {
+        const j = (i + 1) % rim.length;
+        g.idx.push(rim[i], rim[j], next[j], rim[i], next[j], next[i]);
+      }
+      rim = next;
+    }
+    for (let i = 0, j = 0; i < rim.length || j < ring.length;) {
+      const a = rim[i % rim.length], b = foot(j);
+      if ((i + 1) * ring.length <= (j + 1) * rim.length) {
+        g.idx.push(a, rim[++i % rim.length], b);
+      } else {
+        g.idx.push(a, foot(++j), b);
+      }
+    }
     // The paw reaches forward from the foot of the leg, which meets its rear half; a hind paw is a
     // little longer and narrower than a front one.
     g.blob([x + s * (front ? -0.013 : -0.014), 0.0138, z + (front ? 0.008 : 0.013)], front ? [0.0172 * fl, 0.0128, 0.024 * fl] : [0.0168 * fl, 0.0132, 0.027 * fl], fine ? 5 : 2, 10, 'paw', [toe, toe, 1]);
-  };
-  leg(1, true); leg(-1, true); leg(1, false); leg(-1, false);
+  }
 
   // Tail: slim and evenly tapered with a rounded tip; long-haired cats carry a plume.
   const tr = (ph.long ? 1.9 : 1) * 0.0148;
@@ -757,19 +664,24 @@ function shape(genome: Genome, sex: Sex, detail: number, soft: boolean): { geome
     [HXL, 0.014, HZ], [-HXL, 0.014, HZ],
     [FX, 0.014, FZ], [-FX, 0.014, FZ],
   ];
-  return { geometry: g.geometry((part, x, y, z) => coat(ph, genome, cols, part, x, y, z), soft), pivots, coat: { ph, genome, cols } };
+  return { geometry: g.geometry((part, x, y, z) => coat(ph, genome, cols, part, x, y, z)), pivots };
 }
 
 /** Just the mesh data for a cat at the given level of detail, to swap onto an existing rig. */
-export function catGeometry(genome: Genome, sex: Sex, detail: number, soft = false): THREE.BufferGeometry {
-  return shape(genome, sex, detail, soft).geometry;
+export function catGeometry(genome: Genome, sex: Sex, detail: number): THREE.BufferGeometry {
+  return shape(genome, sex, detail).geometry;
 }
 
-export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[]; coat: CoatParams }
+export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[] }
 
-/** A rigged cat at the distant level of detail, in the low-poly or the soft look. */
-export function buildCat(genome: Genome, sex: Sex, soft = false): CatBuild {
-  const { geometry, pivots, coat } = shape(genome, sex, DETAIL.far, soft);
+/** A rigged cat at the distant level of detail. */
+export function buildCat(genome: Genome, sex: Sex): CatBuild {
+  const { geometry, pivots } = shape(genome, sex, DETAIL.far);
+  return rigCat(geometry, pivots, catMaterial());
+}
+
+/** Hang a cat mesh on a fresh skeleton whose joints rest at `pivots` (shared with the low-poly cat). */
+export function rigCat(geometry: THREE.BufferGeometry, pivots: number[][], material: THREE.Material): CatBuild {
   const bones: THREE.Bone[] = [];
   for (let i = 0; i < BONE_COUNT; i++) bones.push(new THREE.Bone());
   for (let i = 0; i < BONE_COUNT; i++) {
@@ -777,11 +689,11 @@ export function buildCat(genome: Genome, sex: Sex, soft = false): CatBuild {
     bones[i].position.set(pivots[i][0] - (p >= 0 ? pivots[p][0] : 0), pivots[i][1] - (p >= 0 ? pivots[p][1] : 0), pivots[i][2] - (p >= 0 ? pivots[p][2] : 0));
     if (p >= 0) bones[p].add(bones[i]);
   }
-  const mesh = new THREE.SkinnedMesh(geometry, catMaterial(soft ? coat : undefined));
+  const mesh = new THREE.SkinnedMesh(geometry, material);
   mesh.add(bones[0]);
   mesh.bind(new THREE.Skeleton(bones));
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
-  return { mesh, bones, coat };
+  return { mesh, bones };
 }

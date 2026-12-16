@@ -6,21 +6,18 @@ import type { FloraItem, Island } from '../sim/terrain';
 import type { Style } from '../state/store';
 import { CASTS_SHADOW, VARIANTS, buildFlora } from './flora';
 import { U } from './shared';
-import { softLight } from './soft';
 
-const sharedMaterials = new Map<string, THREE.MeshLambertMaterial>();
+const sharedMaterials: (THREE.MeshLambertMaterial | null)[] = [null, null];
 /** Ground cover shrinks away right in front of the lens so a blade of grass never fills a close-up. */
 const GROUND_COVER: Partial<Record<FloraKind, boolean>> = { grass: true, fern: true, flower: true, reed: true, bush: true };
 
-function floraMaterial(nearFade: boolean, soft: boolean): THREE.MeshLambertMaterial {
-  const key = `flora-${nearFade ? 'near' : 'far'}-${soft ? 'soft' : 'poly'}`;
-  const cached = sharedMaterials.get(key);
+function floraMaterial(nearFade: boolean): THREE.MeshLambertMaterial {
+  const cached = sharedMaterials[nearFade ? 1 : 0];
   if (cached) return cached;
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   if (nearFade) mat.defines = { NEAR_FADE: '' };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => `flora-${nearFade ? 'near' : 'far'}`;
   mat.onBeforeCompile = (shader) => {
-    if (soft) softLight(shader);
     shader.uniforms.uTime = U.time;
     shader.uniforms.uWind = U.wind;
     shader.uniforms.uWindVec = U.windVec;
@@ -49,7 +46,7 @@ uniform vec2 uWindVec;`)
   #endif
 #endif`);
   };
-  sharedMaterials.set(key, mat);
+  sharedMaterials[nearFade ? 1 : 0] = mat;
   return mat;
 }
 
@@ -63,7 +60,6 @@ function variantOf(f: FloraItem): number {
 
 export function Vegetation({ island, style }: { island: Island; style: Style }) {
   const meshes = useMemo(() => {
-    const soft = style === 'soft';
     const preset = PRESETS[island.presetId];
     const P = preset.palette;
     const groups = new Map<string, FloraItem[]>();
@@ -79,8 +75,8 @@ export function Vegetation({ island, style }: { island: Island; style: Style }) 
     const flowers = P.flowers.map((h) => new THREE.Color(h));
     for (const [key, list] of groups) {
       const [kind, v] = key.split('|') as [FloraKind, string];
-      const geometry = buildFlora(kind, Number(v), P, island.presetId, soft);
-      const mesh = new THREE.InstancedMesh(geometry, floraMaterial(!!GROUND_COVER[kind], soft), list.length);
+      const geometry = buildFlora(kind, Number(v), P, island.presetId, style === 'soft');
+      const mesh = new THREE.InstancedMesh(geometry, floraMaterial(!!GROUND_COVER[kind]), list.length);
       list.forEach((f, i) => {
         // Palms bow along +X in model space; turn that toward the sea.
         const rot = kind === 'palm' && (f.lx || f.lz) ? Math.atan2(-f.lz, f.lx) : f.r;
