@@ -30,7 +30,7 @@ export const catWorld = new Map<number, CatPose>();
 if (debug) debug.catWorld = catWorld;
 
 /** The smooth cat's head is drawn this much larger than the model's; the low-poly cat keeps its own proportions. */
-const SOFT_HEAD = 1.21;
+const SOFT_HEAD = 1.1;
 
 interface Entry {
   holder: THREE.Group; mesh: THREE.SkinnedMesh; rig: CatRig; pose: CatPose; pitch: number; init: boolean;
