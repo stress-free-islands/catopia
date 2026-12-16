@@ -343,11 +343,16 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
   };
   const headAt = (u: number, a: number): P3 => {
     const [z, yc, rx, ry] = skull(u), sa = Math.sin(a);
-    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.304, 0.28, z);
+    const cheek = Math.max(0, 1 - ((sa + 0.45) / 0.5) ** 2) * smooth(0.225, 0.262, z) * smooth(0.298, 0.272, z);
     // The jaw fills out toward the front so the skull's underside meets the bottom of the
     // muzzle shell at its rear ring instead of stepping up above it.
     const jaw = 0.93 + 0.17 * smooth(0.255, 0.283, z);
-    return [Math.cos(a) * rx * (1 + 0.13 * cheek), yc + sa * ry * (sa < 0 ? jaw : 1), z];
+    const x = Math.cos(a) * rx * (1 + 0.13 * cheek), y = yc + sa * ry * (sa < 0 ? jaw : 1);
+    // The bridge of the nose: the front of the skull is pushed forward along the midline between
+    // the eyes, so the face is a convex cap from brow to muzzle instead of a flat front between
+    // cheek bulges that the eyes sat in like two dishes.
+    const bridge = 0.0045 * Math.max(0, 1 - (x / 0.021) ** 2) * smooth(0.345, 0.318, y) * smooth(0.292, 0.306, y) * smooth(0.27, 0.293, z);
+    return [x, y, z + bridge];
   };
   // One uninterrupted skin from rump to face. Tilt each ring by giving
   // the nape and bib different depths, leaving space under the jaw.
@@ -505,12 +510,12 @@ function shape(genome: Genome, sex: Sex, detail: number): { geometry: THREE.Buff
       const lx = Math.cos(a) * ea * f, ly = Math.sin(a) * ebh * f * (1 - 0.08 * Math.cos(a) ** 2);
       return onFace(lx * Math.cos(tilt) - ly * Math.sin(tilt), lx * Math.sin(tilt) + ly * Math.cos(tilt), h);
     };
-    // Iris out to the rim, then a dark lid band that sinks into the face. A band takes its colour from its inner ring.
+    // Iris out to the rim, then a dark lid band that tucks just under the face, so the eye is a dome on it rather than in a hollow. A band takes its colour from its inner ring.
     const rf = fine ? [0.55, 1, 1, 1.3] : [1, 1, 1.3], rp: Part[] = fine ? ['eye', 'eye', 'lid', 'lid'] : ['eye', 'lid', 'lid'];
     g.surface({
       rings: rf.length, sides: 18, skin: () => eb, end: 'open', start: onFace(0, 0, dome(0)),
       part: (i) => rp[i],
-      at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.0022 : dome(rf[i])),
+      at: (i, a) => almond(a, rf[i], i === rf.length - 1 ? -0.001 : dome(rf[i])),
     });
     if (fine) {
       g.surface({                                        // dilated pupil
