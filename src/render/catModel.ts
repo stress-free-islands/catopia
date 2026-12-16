@@ -677,6 +677,11 @@ export interface CatBuild { mesh: THREE.SkinnedMesh; bones: THREE.Bone[] }
 /** A rigged cat at the distant level of detail. */
 export function buildCat(genome: Genome, sex: Sex): CatBuild {
   const { geometry, pivots } = shape(genome, sex, DETAIL.far);
+  return rigCat(geometry, pivots, catMaterial());
+}
+
+/** Hang a cat mesh on a fresh skeleton whose joints rest at `pivots` (shared with the low-poly cat). */
+export function rigCat(geometry: THREE.BufferGeometry, pivots: number[][], material: THREE.Material): CatBuild {
   const bones: THREE.Bone[] = [];
   for (let i = 0; i < BONE_COUNT; i++) bones.push(new THREE.Bone());
   for (let i = 0; i < BONE_COUNT; i++) {
@@ -684,7 +689,7 @@ export function buildCat(genome: Genome, sex: Sex): CatBuild {
     bones[i].position.set(pivots[i][0] - (p >= 0 ? pivots[p][0] : 0), pivots[i][1] - (p >= 0 ? pivots[p][1] : 0), pivots[i][2] - (p >= 0 ? pivots[p][2] : 0));
     if (p >= 0) bones[p].add(bones[i]);
   }
-  const mesh = new THREE.SkinnedMesh(geometry, catMaterial());
+  const mesh = new THREE.SkinnedMesh(geometry, material);
   mesh.add(bones[0]);
   mesh.bind(new THREE.Skeleton(bones));
   mesh.castShadow = true;

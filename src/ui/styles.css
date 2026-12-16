@@ -31,7 +31,7 @@ h1, h2, h3, p, ul { margin: 0; }
 ul { padding: 0; list-style: none; }
 em { font-style: normal; color: var(--ink-faint); }
 .muted { color: var(--ink-soft); font-weight: 400; }
-.small { font-size: 12px; }
+.small, .look { font-size: 12px; }
 
 button, input { font: inherit; color: inherit; }
 button {

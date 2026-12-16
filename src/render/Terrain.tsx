@@ -1,7 +1,8 @@
 /**
- * Smooth terrain sharing the simulation grid, its colours painted per pixel so biomes meet along
- * crisp, slightly wandering lines instead of blurring across a grid cell, and the distant
- * mountain silhouettes of the northern preset.
+ * The island's terrain in either look, and the distant mountain silhouettes of the northern
+ * preset. Soft: a smooth surface sharing the simulation grid, its colours painted per pixel so
+ * biomes meet along crisp, slightly wandering lines instead of blurring across a grid cell.
+ * Low-poly: the same triangles as separate flat facets, one colour each.
  */
 import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
@@ -9,9 +10,10 @@ import { Noise2D } from '../sim/noise';
 import { PRESETS } from '../sim/presets';
 import { hashString, Rng } from '../sim/rng';
 import { BIOME, CELL, GRID, HALF, N, vx, type Island } from '../sim/terrain';
+import type { Style } from '../state/store';
 import { U } from './shared';
 
-export function Terrain({ island }: { island: Island }) {
+export function Terrain({ island, style }: { island: Island; style: Style }) {
   const { geometry, material } = useMemo(() => {
     const P = PRESETS[island.presetId].palette;
     const H = island.height, B = island.biome;
@@ -43,6 +45,44 @@ export function Terrain({ island }: { island: Island }) {
       vc[o * 3] = c.r; vc[o * 3 + 1] = c.g; vc[o * 3 + 2] = c.b;
       tex[o * 4] = c.r; tex[o * 4 + 1] = c.g; tex[o * 4 + 2] = c.b; tex[o * 4 + 3] = B[o];
     }
+    if (style === 'lowpoly') {
+      // Hand-cut facets: each triangle has its own three corners, so one normal and one colour.
+      const tris = GRID * GRID * 2;
+      const pos = new Float32Array(tris * 9), nor = new Float32Array(tris * 9), colors = new Float32Array(tris * 9);
+      const rng = new Rng(hashString(`facets|${island.seed}`));
+      const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), e = new THREE.Vector3(), nrm = new THREE.Vector3();
+      let k = 0;
+      const tri = (o0: number, o1: number, o2: number) => {
+        a.set(vx(o0 % N), H[o0], vx(Math.floor(o0 / N)));
+        b.set(vx(o1 % N), H[o1], vx(Math.floor(o1 / N)));
+        d.set(vx(o2 % N), H[o2], vx(Math.floor(o2 / N)));
+        nrm.copy(b).sub(a).cross(e.copy(d).sub(a)).normalize();
+        // One colour per facet: the average of its corners, nudged for a hand-cut look.
+        let r = 0, g = 0, bl = 0;
+        for (const o of [o0, o1, o2]) { r += vc[o * 3]; g += vc[o * 3 + 1]; bl += vc[o * 3 + 2]; }
+        const jit = 0.94 + rng.next() * 0.12;
+        r = (r / 3) * jit; g = (g / 3) * jit; bl = (bl / 3) * jit;
+        for (const p of [a, b, d]) {
+          pos[k] = p.x; pos[k + 1] = p.y; pos[k + 2] = p.z;
+          nor[k] = nrm.x; nor[k + 1] = nrm.y; nor[k + 2] = nrm.z;
+          colors[k] = r; colors[k + 1] = g; colors[k + 2] = bl;
+          k += 3;
+        }
+      };
+      // Same diagonal split as triHeight() in the simulation, so cats stand exactly on this surface.
+      for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+        const o = j * N + i;
+        if (((i + j) & 1) === 0) { tri(o, o + N + 1, o + 1); tri(o, o + N, o + N + 1); }
+        else { tri(o, o + N, o + 1); tri(o + 1, o + N, o + N + 1); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      g.computeBoundingSphere();
+      return { geometry: g, material: new THREE.MeshLambertMaterial({ vertexColors: true }) };
+    }
+
     // The colour grid as a texture, the biome in alpha: the shader blends shades smoothly inside a
     // biome and switches crisply between biomes, where vertex colours alone would smear a rock
     // outcrop or a sandy patch into a blurry stain across the surrounding grass.
@@ -105,9 +145,9 @@ vec4 gridColour(ivec2 at) { return texelFetch(uColours, clamp(at, ivec2(0), ivec
     };
     material.userData.colours = colours;
     return { geometry: g, material };
-  }, [island]);
+  }, [island, style]);
 
-  useEffect(() => () => { geometry.dispose(); material.dispose(); (material.userData.colours as THREE.Texture).dispose(); }, [geometry, material]);
+  useEffect(() => () => { geometry.dispose(); material.dispose(); (material.userData.colours as THREE.Texture | undefined)?.dispose(); }, [geometry, material]);
   return <mesh geometry={geometry} material={material} receiveShadow castShadow />;
 }
 

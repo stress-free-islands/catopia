@@ -3,6 +3,7 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { PRESETS, type FloraKind } from '../sim/presets';
 import type { FloraItem, Island } from '../sim/terrain';
+import type { Style } from '../state/store';
 import { CASTS_SHADOW, VARIANTS, buildFlora } from './flora';
 import { U } from './shared';
 
@@ -57,7 +58,7 @@ function variantOf(f: FloraItem): number {
   return Math.min(VARIANTS[f.kind] - 1, Math.floor(f.v * VARIANTS[f.kind]));
 }
 
-export function Vegetation({ island }: { island: Island }) {
+export function Vegetation({ island, style }: { island: Island; style: Style }) {
   const meshes = useMemo(() => {
     const preset = PRESETS[island.presetId];
     const P = preset.palette;
@@ -74,7 +75,7 @@ export function Vegetation({ island }: { island: Island }) {
     const flowers = P.flowers.map((h) => new THREE.Color(h));
     for (const [key, list] of groups) {
       const [kind, v] = key.split('|') as [FloraKind, string];
-      const geometry = buildFlora(kind, Number(v), P, island.presetId);
+      const geometry = buildFlora(kind, Number(v), P, island.presetId, style === 'soft');
       const mesh = new THREE.InstancedMesh(geometry, floraMaterial(!!GROUND_COVER[kind]), list.length);
       list.forEach((f, i) => {
         // Palms bow along +X in model space; turn that toward the sea.
@@ -99,7 +100,7 @@ export function Vegetation({ island }: { island: Island }) {
       out.push(mesh);
     }
     return out;
-  }, [island]);
+  }, [island, style]);
 
   useEffect(() => () => {
     for (const mesh of meshes) { mesh.geometry.dispose(); mesh.dispose(); }

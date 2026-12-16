@@ -588,5 +588,5 @@ export function poseCat(rig: CatRig, anim: number, stride: number, dt: number, h
   rig.eye += (tEye - rig.eye) * (1 - Math.exp(-dt * 30));
   rig.bones[B.EYEL].scale.y = rig.eye;
   rig.bones[B.EYER].scale.y = rig.eye;
-  rig.bones[B.HEAD].scale.setScalar(headScale * 1.21);
+  rig.bones[B.HEAD].scale.setScalar(headScale);
 }

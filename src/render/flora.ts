@@ -35,9 +35,9 @@ function frond(g: Geo, base: THREE.Vector3, ang: number, len: number, lift: numb
   }
 }
 
-export function buildFlora(kind: FloraKind, v: number, P: Palette, presetId: PresetId): THREE.BufferGeometry {
+export function buildFlora(kind: FloraKind, v: number, P: Palette, presetId: PresetId, soft = false): THREE.BufferGeometry {
   const rng = new Rng(hashString(`${kind}|${v}`));
-  const g = new Geo();
+  const g = new Geo(soft);
   const trunk = C(P.trunk), cA = C(P.canopyA), cB = C(P.canopyB);
 
   switch (kind) {

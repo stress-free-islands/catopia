@@ -159,6 +159,7 @@ function AudioDriver() {
 
 function IslandLayers() {
   const version = useStore((s) => s.islandVersion);
+  const style = useStore((s) => s.style);
   // live.island is replaced, never mutated, so the store's version number is the dependency.
   const island = useMemo(() => live.island, [version]);
   const heightTex = useMemo(() => (island ? makeHeightTexture(island) : null), [island]);
@@ -166,9 +167,9 @@ function IslandLayers() {
   if (!island || !heightTex) return null;
   return (
     <>
-      <Terrain island={island} />
+      <Terrain island={island} style={style} />
       <Backdrop island={island} />
-      <Vegetation island={island} />
+      <Vegetation island={island} style={style} />
       <Ocean island={island} heightTex={heightTex} />
       <FreshWater island={island} />
       <Ambient island={island} />

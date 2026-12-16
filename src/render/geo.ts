@@ -1,4 +1,7 @@
-/** Small builder for vertex-coloured geometry with per-vertex wind sway. */
+/**
+ * Small builder for vertex-coloured geometry with per-vertex wind sway: flat facets of one colour
+ * each for the low-poly look, or welded and smoothly shaded for the soft one.
+ */
 import * as THREE from 'three';
 
 const hash1 = (n: number) => {
@@ -12,6 +15,8 @@ export class Geo {
   private s: number[] = [];
   private t: number[] = [];
   private faces = 0;
+  /** `soft`: round the blobs a step further and weld the result, instead of leaving flat facets. */
+  constructor(private soft = false) {}
 
   /** One triangle. `sway` is how far (metres at full wind) each corner moves; `tint` 1 = takes the instance colour. */
   tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, col: THREE.Color, sway: [number, number, number] = [0, 0, 0], tint = 0, jitter = 0.1) {
@@ -68,14 +73,14 @@ export class Geo {
   /** A lumpy low-poly blob (canopies, bushes, rocks). */
   blob(center: THREE.Vector3, radius: THREE.Vector3, detail: number, seed: number, lump: number,
     colour: (centroid: THREE.Vector3, normal: THREE.Vector3) => THREE.Color, sway: (v: THREE.Vector3) => number = () => 0, tint = 0) {
-    const ico = new THREE.IcosahedronGeometry(1, detail + 1);
+    const ico = new THREE.IcosahedronGeometry(1, detail + (this.soft ? 1 : 0));
     const pos = ico.getAttribute('position');
     const v = new THREE.Vector3();
     // Jitter consistently per unique position so shared corners stay welded.
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i);
       const h = hash1(Math.round(v.x * 50) * 7.3 + Math.round(v.y * 50) * 13.7 + Math.round(v.z * 50) * 29.1 + seed * 91.7);
-      v.multiplyScalar(1 + (h - 0.5) * 0.8 * lump);
+      v.multiplyScalar(1 + (h - 0.5) * (this.soft ? 0.8 : 2) * lump);
       pos.setXYZ(i, v.x, v.y, v.z);
     }
     const m = new THREE.Matrix4().compose(center, new THREE.Quaternion().setFromEuler(new THREE.Euler(seed * 3.1, seed * 7.7, seed * 1.3)), radius);
@@ -85,15 +90,17 @@ export class Geo {
 
   build(normalsUp = false): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
-    if (normalsUp) {
+    if (normalsUp || !this.soft) {
       g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
       g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
       g.setAttribute('aSway', new THREE.Float32BufferAttribute(this.s, 1));
       g.setAttribute('aTint', new THREE.Float32BufferAttribute(this.t, 1));
-      // Ground cover is lit like the ground it grows from, which reads softer than faceted blades.
-      const n = new Float32Array(this.p.length);
-      for (let i = 0; i < n.length; i += 3) { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
-      g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+      if (normalsUp) {
+        // Ground cover is lit like the ground it grows from, which reads softer than faceted blades.
+        const n = new Float32Array(this.p.length);
+        for (let i = 0; i < n.length; i += 3) { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
+        g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+      } else g.computeVertexNormals();   // unshared corners, so one flat normal per facet
     } else {
       // Weld each reusable plant/rock template once, averaging baked light across seams.
       const lookup = new Map<string, number>();

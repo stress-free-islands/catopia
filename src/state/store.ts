@@ -5,6 +5,12 @@ import type { CatProfile, ReturnSummary, RosterEntry, WorldConfig, WorldMeta } f
 
 export type CameraMode = 'orbit' | 'free' | 'follow' | 'eye' | 'cinematic';
 export type Screen = 'home' | 'create' | 'loading' | 'world';
+/** The look of the world: hand-cut low-poly facets, or soft rounded surfaces. */
+export type Style = 'lowpoly' | 'soft';
+const STYLE_KEY = 'catopia.style';
+const savedStyle = (): Style => {
+  try { return localStorage.getItem(STYLE_KEY) === 'lowpoly' ? 'lowpoly' : 'soft'; } catch { return 'soft'; }
+};
 
 /** A passing notice. With `follow` it can be clicked to go and watch that cat. */
 export interface Toast { id: number; text: string; follow?: number }
@@ -30,6 +36,7 @@ export interface State {
   volume: number;
   muted: boolean;
   fps60: boolean;
+  style: Style;
   shot: string;               // label of the current cinematic shot
   error: string | null;
 }
@@ -38,7 +45,7 @@ let state: State = {
   screen: 'home', worlds: [], cfg: null, presetId: 'tropical', islandVersion: 0,
   paused: false, speed: 1, camera: 'orbit', selected: null, hovered: null, focusCats: false,
   roster: [], profile: null, profileOpen: false, rosterOpen: false, summary: null, toasts: [],
-  volume: 0.6, muted: false, fps60: false, shot: '', error: null,
+  volume: 0.6, muted: false, fps60: false, style: savedStyle(), shot: '', error: null,
 };
 
 const listeners = new Set<() => void>();
@@ -64,6 +71,12 @@ const subscribe = (l: () => void) => {
 /** Select a slice of state. Selectors must return primitives or stable references. */
 export function useStore<T>(selector: (s: State) => T): T {
   return useSyncExternalStore(subscribe, () => selector(state));
+}
+
+/** Choose the look, and remember it for next time. */
+export function setStyle(style: Style) {
+  setState({ style });
+  try { localStorage.setItem(STYLE_KEY, style); } catch { /* private mode: the choice lasts the session */ }
 }
 
 let toastId = 1;

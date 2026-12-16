@@ -63,7 +63,7 @@ Weather passes over every island: the wind gusts, and grass, rain, blossom and w
 
 Hover over a cat to see its name. In Follow and Cinematic the selected cat keeps its name above it; the Overview and Explore stay clear of labels so nothing sits in the view. Click any cat to select it and open its profile: personality, age, current activity, needs, relationships, favourite places, memories and family tree. The controls fade away when the pointer rests.
 
-On a phone the volume slider and frame-rate switch are left out of the bar, which scrolls sideways if it does not fit. Leave an island with the Islands button at the left of the bar (tap the screen if the bar has faded); an installed app is closed like any other, with the phone's home gesture.
+On a phone the volume slider and frame-rate switch are left out of the bar (the look switch stays), which scrolls sideways if it does not fit. Leave an island with the Islands button at the left of the bar (tap the screen if the bar has faded); an installed app is closed like any other, with the phone's home gesture.
 
 Other keys: `Space` pause/resume, `C` cat list, `M` mute, `F` fullscreen (the island fills the screen with no browser bars; `F` or `Esc` returns), `Esc` close a panel or return to the overview.
 
@@ -80,6 +80,7 @@ Other keys: `Space` pause/resume, `C` cat list, `M` mute, `F` fullscreen (the is
 - **Pause / pace**: pause, or run at 1×, 6×, 60×, 360× the default pace.
 - **Volume / mute**: all sound is generated in the browser (surf, wind, rain, birds, night insects, waterfall, purrs and meows) and starts after your first click. The meows are real cats' calls, transcribed from recordings and replayed in each cat's own pitch and tempo: a cat nearby calls now and then (softly when stretching or cuddling), kittens with kitten calls, and about six in ten cats purr when you come close while they sleep or cuddle.
 - **30 / 60 fps**: 30 FPS is the default to save energy; 60 FPS is optional. Resolution adapts automatically if frames run slow.
+- **Poly / Soft**: the look of the island. *Soft*, the default, draws smooth rounded surfaces: ground that blends inside a meadow and meets rock or sand along a crisp wandering line, rounded tree crowns and boulders, and cats with one continuous coat. *Poly* is the original hand-cut low-poly style: flat facets of one colour each on the ground, the coarser, lumpier crowns and rocks, and the original low-poly cats. The choice is remembered on this device.
 
 ## What Catopia deliberately does not do
 
